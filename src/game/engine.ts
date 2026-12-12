@@ -221,6 +221,10 @@ export class GameEngine {
   private mouseWorldY = 0;
   private mouseDown = false;
   private pointerInside = false;
+  private isTouchInput = false;
+  private activeTouchId: number | null = null;
+  private joyX = 0;
+  private joyY = 0;
   private moveTarget: ClickMoveTarget | null = null;
   private autoFireEnabled = true;
   private playerAttackingTimer = 0;
@@ -290,6 +294,9 @@ export class GameEngine {
   private boundMouseLeave: () => void;
   private boundContextMenu: (e: MouseEvent) => void;
   private boundResize: () => void;
+  private boundTouchStart: (e: TouchEvent) => void;
+  private boundTouchMove: (e: TouchEvent) => void;
+  private boundTouchEnd: (e: TouchEvent) => void;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -379,6 +386,9 @@ export class GameEngine {
     this.boundMouseLeave = this.handleMouseLeave.bind(this);
     this.boundContextMenu = (e) => e.preventDefault();
     this.boundResize = this.resizeCanvas.bind(this);
+    this.boundTouchStart = this.handleTouchStart.bind(this);
+    this.boundTouchMove = this.handleTouchMove.bind(this);
+    this.boundTouchEnd = this.handleTouchEnd.bind(this);
 
     this.attachEvents();
     this.resizeCanvas();
@@ -488,6 +498,9 @@ export class GameEngine {
       this.keys.clear();
       this.mouseDown = false;
       this.moveTarget = null;
+      this.joyX = 0;
+      this.joyY = 0;
+      this.activeTouchId = null;
     }
   }
 
@@ -505,7 +518,12 @@ export class GameEngine {
     window.addEventListener('mouseup', this.boundMouseUp);
     this.canvas.addEventListener('mouseleave', this.boundMouseLeave);
     this.canvas.addEventListener('contextmenu', this.boundContextMenu);
+    this.canvas.addEventListener('touchstart', this.boundTouchStart, { passive: false });
+    this.canvas.addEventListener('touchmove', this.boundTouchMove, { passive: false });
+    this.canvas.addEventListener('touchend', this.boundTouchEnd);
+    this.canvas.addEventListener('touchcancel', this.boundTouchEnd);
     window.addEventListener('resize', this.boundResize);
+    window.addEventListener('orientationchange', this.boundResize);
   }
 
   private detachEvents(): void {
@@ -516,7 +534,12 @@ export class GameEngine {
     window.removeEventListener('mouseup', this.boundMouseUp);
     this.canvas.removeEventListener('mouseleave', this.boundMouseLeave);
     this.canvas.removeEventListener('contextmenu', this.boundContextMenu);
+    this.canvas.removeEventListener('touchstart', this.boundTouchStart);
+    this.canvas.removeEventListener('touchmove', this.boundTouchMove);
+    this.canvas.removeEventListener('touchend', this.boundTouchEnd);
+    this.canvas.removeEventListener('touchcancel', this.boundTouchEnd);
     window.removeEventListener('resize', this.boundResize);
+    window.removeEventListener('orientationchange', this.boundResize);
   }
 
   private resizeCanvas(): void {
@@ -597,6 +620,7 @@ export class GameEngine {
   }
 
   private handleMouseMove(e: MouseEvent): void {
+    this.isTouchInput = false;
     const rect = this.canvas.getBoundingClientRect();
     this.mouseScreenX = e.clientX - rect.left;
     this.mouseScreenY = e.clientY - rect.top;
@@ -611,6 +635,7 @@ export class GameEngine {
 
   private handleMouseDown(e: MouseEvent): void {
     if (this.paused) return;
+    this.isTouchInput = false;
     if (e.button === 0) {
       this.mouseDown = true;
       const rect = this.canvas.getBoundingClientRect();
@@ -622,6 +647,52 @@ export class GameEngine {
       this.setClickMoveTarget(wx, wy);
     } else if (e.button === 2) {
       this.tryDodgeRoll();
+    }
+  }
+
+  private handleTouchStart(e: TouchEvent): void {
+    if (this.paused || e.changedTouches.length === 0) return;
+    e.preventDefault();
+    this.isTouchInput = true;
+    this.pointerInside = false;
+    const touch = e.changedTouches[0];
+    this.activeTouchId = touch.identifier;
+    const rect = this.canvas.getBoundingClientRect();
+    this.mouseScreenX = touch.clientX - rect.left;
+    this.mouseScreenY = touch.clientY - rect.top;
+    const wx = this.mouseScreenX + this.camX;
+    const wy = this.mouseScreenY + this.camY;
+    this.setClickMoveTarget(wx, wy);
+  }
+
+  private handleTouchMove(e: TouchEvent): void {
+    if (this.paused || this.activeTouchId === null) return;
+    e.preventDefault();
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+      if (touch.identifier === this.activeTouchId) {
+        const rect = this.canvas.getBoundingClientRect();
+        this.mouseScreenX = touch.clientX - rect.left;
+        this.mouseScreenY = touch.clientY - rect.top;
+        const wx = this.mouseScreenX + this.camX;
+        const wy = this.mouseScreenY + this.camY;
+        this.moveTarget = {
+          x: Math.max(-MAX_WORLD_PX, Math.min(MAX_WORLD_PX, wx)),
+          y: Math.max(-MAX_WORLD_PX, Math.min(MAX_WORLD_PX, wy)),
+          pulse: 0.75,
+        };
+        break;
+      }
+    }
+  }
+
+  private handleTouchEnd(e: TouchEvent): void {
+    if (this.activeTouchId === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === this.activeTouchId) {
+        this.activeTouchId = null;
+        break;
+      }
     }
   }
 
@@ -675,6 +746,23 @@ export class GameEngine {
 
   // --- PUBLIC ACTIONS FROM REACT UI ---
 
+  public setVirtualJoystick(dx: number, dy: number): void {
+    this.isTouchInput = true;
+    this.joyX = Math.max(-1, Math.min(1, dx));
+    this.joyY = Math.max(-1, Math.min(1, dy));
+    if (Math.hypot(this.joyX, this.joyY) > 0.08) {
+      this.moveTarget = null;
+    }
+  }
+
+  public dodgeRoll(): void {
+    this.tryDodgeRoll();
+  }
+
+  public interact(): void {
+    this.triggerInteract();
+  }
+
   public toggleAutoFire(): void {
     this.autoFireEnabled = !this.autoFireEnabled;
     soundEngine.playUiClick();
@@ -710,12 +798,25 @@ export class GameEngine {
     this.grenades -= 1;
     this.grenadeCooldown = 0.85;
     soundEngine.playGrenadeThrow();
-    const dx = this.mouseWorldX - this.player.x;
-    const dy = this.mouseWorldY - this.player.y;
-    const dist = Math.min(280, Math.hypot(dx, dy));
-    const ang = Math.atan2(dy, dx);
-    const tx = this.player.x + Math.cos(ang) * dist;
-    const ty = this.player.y + Math.sin(ang) * dist;
+    let tx: number;
+    let ty: number;
+    if (this.isTouchInput) {
+      const nearest = this.findClosestEnemyToCursor(this.player.x, this.player.y, 320, false);
+      if (nearest) {
+        tx = nearest.x;
+        ty = nearest.y;
+      } else {
+        tx = this.player.x + Math.cos(this.player.aimAngle) * 185;
+        ty = this.player.y + Math.sin(this.player.aimAngle) * 185;
+      }
+    } else {
+      const dx = this.mouseWorldX - this.player.x;
+      const dy = this.mouseWorldY - this.player.y;
+      const dist = Math.min(280, Math.hypot(dx, dy));
+      const ang = Math.atan2(dy, dx);
+      tx = this.player.x + Math.cos(ang) * dist;
+      ty = this.player.y + Math.sin(ang) * dist;
+    }
 
     const baseWeaponDmg = weaponDamageAtLevel(this.activeWeapon, this.weaponLevels[this.activeWeapon] ?? 1);
     const dmg = Math.round(baseWeaponDmg * 5.2 * (1 + this.attributes.firepower * 0.05));
@@ -1074,14 +1175,24 @@ export class GameEngine {
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
 
+    const joyMag = Math.hypot(this.joyX, this.joyY);
+    if (ix === 0 && iy === 0 && joyMag > 0.08) {
+      ix = this.joyX;
+      iy = this.joyY;
+    }
+
     if (ix !== 0 || iy !== 0) {
       this.moveTarget = null;
       const len = Math.hypot(ix, iy);
-      ix /= len;
-      iy /= len;
-      this.moveEntityWithCollision(this.player, ix * baseSpeed * dt, iy * baseSpeed * dt, 11);
+      const scale = len > 1 ? 1 / len : 1;
+      const vx = ix * scale;
+      const vy = iy * scale;
+      this.moveEntityWithCollision(this.player, vx * baseSpeed * dt, vy * baseSpeed * dt, 11);
       this.player.isMoving = true;
       this.player.walkCycle += dt * (1 + this.speedBonusPct / 140);
+      if (this.isTouchInput && this.playerAttackingTimer <= 0) {
+        this.player.aimAngle = Math.atan2(vy, vx);
+      }
     } else if (this.moveTarget) {
       this.moveTarget.pulse = Math.min(1, this.moveTarget.pulse + dt * 2.6);
       const dx = this.moveTarget.x - this.player.x;
@@ -1148,10 +1259,16 @@ export class GameEngine {
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) dy += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) dx -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) dx += 1;
+    if (dx === 0 && dy === 0 && Math.hypot(this.joyX, this.joyY) > 0.1) {
+      dx = this.joyX;
+      dy = this.joyY;
+    }
 
     this.player.rollAngle =
       dx !== 0 || dy !== 0
         ? Math.atan2(dy, dx)
+        : this.isTouchInput
+        ? this.player.aimAngle
         : Math.atan2(this.mouseWorldY - this.player.y, this.mouseWorldX - this.player.x);
     soundEngine.playDash();
     this.spawnDustBurst(this.player.x, this.player.y, 6);
@@ -1386,12 +1503,15 @@ export class GameEngine {
     let best: LiveEnemy | null = null;
     let bestCursorDist = Infinity;
 
+    const priorityX = this.isTouchInput && !this.moveTarget ? this.player.x : this.mouseWorldX;
+    const priorityY = this.isTouchInput && !this.moveTarget ? this.player.y : this.mouseWorldY;
+
     for (const e of this.enemies) {
       const distFromOrigin = Math.hypot(e.x - originX, e.y - originY);
       if (distFromOrigin > maxRange) continue;
       if (requireLineOfSight && !this.hasLineOfSight(originX, originY, e.x, e.y)) continue;
 
-      const cursorDist = Math.hypot(e.x - this.mouseWorldX, e.y - this.mouseWorldY);
+      const cursorDist = Math.hypot(e.x - priorityX, e.y - priorityY);
       if (cursorDist < bestCursorDist) {
         bestCursorDist = cursorDist;
         best = e;
@@ -2718,8 +2838,8 @@ export class GameEngine {
 
     ctx.restore();
 
-    // 6. Screen-Space Crosshair
-    if (this.pointerInside && !this.paused) {
+    // 6. Screen-Space Crosshair (desktop mouse only)
+    if (this.pointerInside && !this.isTouchInput && !this.paused) {
       drawCrosshair(ctx, this.mouseScreenX, this.mouseScreenY, this.playerAttackingTimer > 0);
     }
   }

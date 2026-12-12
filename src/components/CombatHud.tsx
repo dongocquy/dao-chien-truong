@@ -1,6 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Crosshair,
   Flame,
   Heart,
   Map as MapIcon,
@@ -8,17 +7,13 @@ import {
   Shield,
   Volume2,
   VolumeX,
+  Wind,
   Wrench,
 } from 'lucide-react';
-import {
-  BIOME_LABELS,
-  GEAR_SLOTS,
-  RARITY_CONFIG,
-  WEAPON_ORDER,
-  WEAPONS,
-} from '../game/data';
+import { BIOME_LABELS, WEAPON_ORDER, WEAPONS } from '../game/data';
 import { HudSnapshot, ToastMessage, WeaponId } from '../game/types';
 import { EarthWorld, TileType } from '../game/worldMap';
+import { MobileJoystick } from './MobileJoystick';
 
 interface CombatHudProps {
   hud: HudSnapshot;
@@ -33,14 +28,10 @@ interface CombatHudProps {
   onUseMedkit: () => void;
   onThrowGrenade: () => void;
   onToggleAutoFire: () => void;
+  onDodgeRoll: () => void;
+  onInteract: () => void;
+  onJoystickMove: (dx: number, dy: number) => void;
 }
-
-const SLOT_SHORT: Record<string, string> = {
-  helmet: 'Mũ',
-  jacket: 'Áo',
-  pants: 'Quần',
-  boots: 'Giày',
-};
 
 function tileRadarColor(tile: TileType): string {
   switch (tile) {
@@ -77,6 +68,47 @@ function tileRadarColor(tile: TileType): string {
   }
 }
 
+function useViewportLayout() {
+  const [layout, setLayout] = useState(() => {
+    if (typeof window === 'undefined') {
+      return { isTouchOrCompact: false, isNarrowPortrait: false };
+    }
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const coarse =
+      window.matchMedia('(pointer: coarse)').matches ||
+      'ontouchstart' in window ||
+      navigator.maxTouchPoints > 0;
+    return {
+      isTouchOrCompact: coarse || w < 960 || h <= 540,
+      isNarrowPortrait: w < 520,
+    };
+  });
+
+  useEffect(() => {
+    const update = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const coarse =
+        window.matchMedia('(pointer: coarse)').matches ||
+        'ontouchstart' in window ||
+        navigator.maxTouchPoints > 0;
+      setLayout({
+        isTouchOrCompact: coarse || w < 960 || h <= 540,
+        isNarrowPortrait: w < 520,
+      });
+    };
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
+
+  return layout;
+}
+
 export const CombatHud: React.FC<CombatHudProps> = ({
   hud,
   world,
@@ -90,8 +122,14 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   onUseMedkit,
   onThrowGrenade,
   onToggleAutoFire,
+  onDodgeRoll,
+  onInteract,
+  onJoystickMove,
 }) => {
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
+  const { isTouchOrCompact, isNarrowPortrait } = useViewportLayout();
+
+  const radarSize = isNarrowPortrait ? 64 : isTouchOrCompact ? 76 : 112;
 
   useEffect(() => {
     const canvas = minimapRef.current;
@@ -99,7 +137,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const size = 148;
+    const size = 128;
     const radiusTiles = 36;
     const stepTiles = 2;
     const cells = (radiusTiles * 2) / stepTiles;
@@ -144,7 +182,6 @@ export const CombatHud: React.FC<CombatHudProps> = ({
       }
     }
 
-    // Player marker at center
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(size / 2 - 3, size / 2 - 3, 6, 6);
     ctx.fillStyle = '#DC2626';
@@ -159,354 +196,467 @@ export const CombatHud: React.FC<CombatHudProps> = ({
       : Math.max(0, Math.min(100, (hud.xp / Math.max(1, hud.xpToNext)) * 100));
   const biomeMeta = BIOME_LABELS[hud.biome];
 
-  return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4 select-none">
-      {/* TOP BAR */}
-      <div className="flex items-start justify-between gap-4">
-        {/* TOP-LEFT: Commando Vitals, Defense, Gear & Companions */}
-        <div className="pointer-events-auto w-[332px] border border-slate-700/80 bg-[#0F1419]/90 p-3 shadow-2xl backdrop-blur-sm">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 font-mono font-bold tabular-nums">
-              <span className="text-amber-400">
-                LV.{hud.level}/{hud.maxLevel}
-              </span>
-              <span className="text-slate-600">·</span>
-              <span className="text-sky-300">LC {hud.combatPower.toLocaleString()}</span>
-            </div>
-            <div className="flex items-center gap-1.5 font-mono font-bold text-amber-300 tabular-nums">
-              <Wrench className="h-3.5 w-3.5 text-amber-400" />
-              <span>{hud.scrap.toLocaleString()}</span>
-            </div>
+  const centerAlerts = (
+    <div className="flex w-full max-w-[340px] flex-col items-center gap-1">
+      {hud.activeBoss && (
+        <div className="w-full border border-red-600/80 bg-[#0F1419]/88 px-2.5 py-1.5 shadow-xl">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="truncate font-display text-sm font-extrabold tracking-wide text-red-400 uppercase">
+              {hud.activeBoss.name}
+            </span>
+            <span className="shrink-0 font-mono text-[10px] text-slate-300 tabular-nums">
+              Lv.{hud.activeBoss.level} · P{hud.activeBoss.phase}
+            </span>
           </div>
+          <div className="relative mt-1 h-2.5 w-full overflow-hidden bg-slate-900 ring-1 ring-red-900">
+            <div
+              className="h-full bg-gradient-to-r from-red-700 via-red-500 to-amber-400 transition-all duration-150"
+              style={{
+                width: `${Math.max(0, Math.min(100, (hud.activeBoss.hp / Math.max(1, hud.activeBoss.maxHp)) * 100))}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
-          {/* HP Bar */}
-          <div className="mt-2">
-            <div className="mb-1 flex items-center justify-between text-[11px] font-semibold">
-              <span className="flex items-center gap-1 text-red-400">
-                <Heart className="h-3 w-3 fill-red-500 text-red-500" />
-                HP
-              </span>
-              <span className="font-mono text-slate-200 tabular-nums">
-                {hud.hp.toLocaleString()} / {hud.maxHp.toLocaleString()}
-              </span>
+      {toasts.length > 0 && (
+        <div className="flex w-full flex-col gap-1">
+          {toasts.slice(-2).map((t) => (
+            <div
+              key={t.id}
+              className={`border px-2.5 py-1 text-center text-[11px] font-semibold shadow-md backdrop-blur-xs ${
+                t.tone === 'reward'
+                  ? 'border-amber-500/50 bg-[#1A232D]/90 text-amber-200'
+                  : t.tone === 'warning'
+                  ? 'border-red-500/60 bg-red-950/90 text-red-200'
+                  : t.tone === 'quest'
+                  ? 'border-emerald-500/60 bg-emerald-950/90 text-emerald-200'
+                  : 'border-slate-700 bg-[#0F1419]/88 text-slate-200'
+              }`}
+            >
+              {t.text}
             </div>
-            <div className="h-2.5 w-full overflow-hidden bg-slate-900 ring-1 ring-slate-700">
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between safe-hud select-none">
+      {/* TOP ROW: Compact Left Vitals · Center Alerts · Tight Right Radar + 2x2 Utility Icons */}
+      <div className="flex flex-col gap-1">
+        <div className="flex items-start justify-between gap-2">
+          {/* TOP-LEFT: Ultra-compact translucent Vitals Strip (No bulky vertical card) */}
+          <div
+            className={`pointer-events-auto border border-slate-700/75 bg-[#0F1419]/82 px-2 py-1.5 shadow-xl backdrop-blur-xs ${
+              isNarrowPortrait
+                ? 'min-w-0 flex-1 max-w-[188px]'
+                : isTouchOrCompact
+                ? 'w-[206px]'
+                : 'w-[258px]'
+            }`}
+          >
+            {/* Row 1: Level · Power · DEF · Scrap */}
+            <div className="flex items-center justify-between gap-1 font-mono text-[11px] font-bold tabular-nums">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-amber-400">LV.{hud.level}</span>
+                {!isNarrowPortrait && (
+                  <>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-sky-300">{hud.combatPower.toLocaleString()}</span>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="flex items-center gap-0.5 text-emerald-400" title={`Giảm ${hud.damageReductionPct}% sát thương`}>
+                  <Shield className="h-3 w-3" />
+                  {hud.totalDef.toLocaleString()}
+                </span>
+                <span className="flex items-center gap-0.5 text-amber-300">
+                  <Wrench className="h-3 w-3 text-amber-400" />
+                  {hud.scrap.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            {/* Row 2: HP Bar with inline numeric HP (saves an entire row of height) */}
+            <div className="relative mt-1.5 h-4 w-full overflow-hidden bg-slate-900/95 ring-1 ring-slate-700/90">
               <div
-                className="h-full bg-gradient-to-r from-red-600 to-rose-400 transition-all duration-150"
+                className="h-full bg-gradient-to-r from-red-700 via-red-500 to-rose-400 transition-all duration-150"
                 style={{ width: `${hpPct}%` }}
               />
+              <div className="absolute inset-0 flex items-center justify-between px-1.5 font-mono text-[10px] font-bold text-white drop-shadow tabular-nums">
+                <span className="flex items-center gap-0.5">
+                  <Heart className="h-2.5 w-2.5 fill-white text-white" />
+                  HP
+                </span>
+                <span>
+                  {hud.hp.toLocaleString()}/{hud.maxHp.toLocaleString()}
+                </span>
+              </div>
             </div>
-          </div>
 
-          {/* Defense + Stamina + XP */}
-          <div className="mt-2 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-300">
-            <span className="flex items-center gap-1 text-emerald-400">
-              <Shield className="h-3 w-3" />
-              Thủ {hud.totalDef.toLocaleString()}
-            </span>
-            <span className="text-slate-400">Giảm {hud.damageReductionPct}% sát thương</span>
-          </div>
-
-          <div className="mt-1.5 grid grid-cols-2 gap-2">
-            <div>
-              <div className="h-1.5 w-full overflow-hidden bg-slate-900">
+            {/* Row 3: Dual Hairline Bars (Stamina + XP) */}
+            <div className="mt-1 grid grid-cols-2 gap-1.5">
+              <div className="h-1 w-full overflow-hidden bg-slate-900">
                 <div
                   className="h-full bg-sky-400 transition-all duration-100"
                   style={{ width: `${stamPct}%` }}
                 />
               </div>
-              <div className="mt-0.5 text-[10px] text-slate-400">Thể lực (Space)</div>
-            </div>
-            <div>
-              <div className="h-1.5 w-full overflow-hidden bg-slate-900">
+              <div className="h-1 w-full overflow-hidden bg-slate-900">
                 <div
                   className="h-full bg-amber-400 transition-all duration-150"
                   style={{ width: `${xpPct}%` }}
                 />
               </div>
-              <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
-                <span>Kinh nghiệm</span>
-                {hud.skillPoints > 0 && (
+            </div>
+
+            {/* Row 4: Companions + Auto-Fire Toggle + Skill Points */}
+            <div className="mt-1.5 flex items-center justify-between gap-1 text-[10px]">
+              <div className="min-w-0 truncate font-mono tabular-nums text-slate-300">
+                <span className="text-sky-300">D.{hud.droneLevel}</span>
+                <span className="mx-1 text-slate-600">·</span>
+                <span className="text-amber-300">K9.{hud.dogLevel}</span>
+                {hud.companions.droneLooting ? (
+                  <span className="ml-1.5 font-sans font-bold text-emerald-400">Nhặt đồ</span>
+                ) : hud.skillPoints > 0 ? (
                   <button
                     type="button"
                     onClick={onOpenCharacter}
-                    className="font-mono font-bold text-amber-300 underline hover:text-amber-200 cursor-pointer"
+                    className="ml-1.5 font-bold text-amber-300 underline cursor-pointer"
                   >
-                    +{hud.skillPoints} ĐKN
+                    +{hud.skillPoints}Đ
                   </button>
-                )}
+                ) : null}
               </div>
+
+              <button
+                type="button"
+                onClick={onToggleAutoFire}
+                className={`shrink-0 whitespace-nowrap border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide transition-colors cursor-pointer ${
+                  hud.autoFireEnabled
+                    ? 'border-emerald-500/60 bg-emerald-950/70 text-emerald-300'
+                    : 'border-slate-700 bg-slate-900 text-slate-400'
+                }`}
+              >
+                Bắn: {hud.autoFireEnabled ? 'BẬT' : 'TẮT'}
+              </button>
             </div>
           </div>
 
-          {/* Equipped Clothing Summary (Zero-pill inline text) */}
-          <div className="mt-2.5 flex items-center justify-between border-t border-slate-800 pt-2 text-[11px]">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono tabular-nums">
-              {GEAR_SLOTS.map((slot, idx) => {
-                const item = hud.gear[slot];
-                const upg = hud.gearUpgradeLevels[slot] ?? 1;
-                const rConf = RARITY_CONFIG[item.rarity];
-                return (
-                  <React.Fragment key={slot}>
-                    {idx > 0 && <span className="text-slate-700">·</span>}
-                    <span style={{ color: rConf.color }} title={`${item.name} (Lv.${item.itemLevel}, Cường hoá +${upg})`}>
-                      {SLOT_SHORT[slot]}+{upg}
-                    </span>
-                  </React.Fragment>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              onClick={onOpenCharacter}
-              className="whitespace-nowrap font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
-            >
-              Đồ (C)
-            </button>
-          </div>
-
-          {/* Companions & Auto-Fire Status */}
-          <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-800 pt-2 text-[11px]">
-            <div className="min-w-0 truncate text-slate-300">
-              <span className="font-mono font-semibold text-sky-300 tabular-nums">
-                Drone Lv.{hud.droneLevel}
-              </span>
-              <span className="mx-1.5 text-slate-600">·</span>
-              <span className="font-mono font-semibold text-amber-300 tabular-nums">
-                K9 Lv.{hud.dogLevel}
-              </span>
-              {hud.companions.droneLooting ? (
-                <span className="ml-2 font-semibold text-emerald-400">Drone đang nhặt đồ</span>
-              ) : hud.companions.lockedTargetName ? (
-                <span className="ml-2 text-slate-400">{hud.companions.lockedTargetName}</span>
-              ) : null}
-            </div>
-            <button
-              type="button"
-              onClick={onToggleAutoFire}
-              className={`shrink-0 whitespace-nowrap border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer ${
-                hud.autoFireEnabled
-                  ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/70'
-                  : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
-              }`}
-              title="Bật/tắt nhân vật tự bắn quái gần trỏ chuột (Phím V)"
-            >
-              Tự bắn (V): {hud.autoFireEnabled ? 'BẬT' : 'TẮT'}
-            </button>
-          </div>
-        </div>
-
-        {/* TOP-CENTER: Boss Health Bar + Toasts */}
-        <div className="flex flex-1 flex-col items-center gap-2 px-4">
-          {hud.activeBoss && (
-            <div className="w-full max-w-md border border-red-600/80 bg-[#0F1419]/92 p-3 shadow-2xl">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-display text-base font-extrabold tracking-wide text-red-400 uppercase">
-                  {hud.activeBoss.name}
-                </span>
-                <span className="font-mono text-slate-300 tabular-nums">
-                  Lv.{hud.activeBoss.level} · Pha {hud.activeBoss.phase}
-                </span>
-              </div>
-              <div className="mt-1.5 h-3 w-full overflow-hidden bg-slate-900 ring-1 ring-red-900">
-                <div
-                  className="h-full bg-gradient-to-r from-red-700 via-red-500 to-amber-400 transition-all duration-150"
-                  style={{
-                    width: `${Math.max(0, Math.min(100, (hud.activeBoss.hp / Math.max(1, hud.activeBoss.maxHp)) * 100))}%`,
-                  }}
-                />
-              </div>
-              <div className="mt-1 flex justify-between font-mono text-[10px] text-slate-400 tabular-nums">
-                <span>{hud.activeBoss.title}</span>
-                <span>
-                  {hud.activeBoss.hp.toLocaleString()} / {hud.activeBoss.maxHp.toLocaleString()}
-                </span>
-              </div>
-            </div>
+          {/* TOP-CENTER: Boss Bar & Toasts (when enough horizontal space) */}
+          {!isNarrowPortrait && (
+            <div className="flex flex-1 justify-center px-2">{centerAlerts}</div>
           )}
 
-          {toasts.length > 0 && (
-            <div className="flex w-full max-w-md flex-col gap-1.5">
-              {toasts.slice(-3).map((t) => (
-                <div
-                  key={t.id}
-                  className={`border px-3 py-1.5 text-center text-xs font-semibold shadow-lg backdrop-blur-sm ${
-                    t.tone === 'reward'
-                      ? 'border-amber-500/50 bg-[#1A232D]/92 text-amber-200'
-                      : t.tone === 'warning'
-                      ? 'border-red-500/60 bg-red-950/90 text-red-200'
-                      : t.tone === 'quest'
-                      ? 'border-emerald-500/60 bg-emerald-950/90 text-emerald-200'
-                      : 'border-slate-700 bg-[#0F1419]/90 text-slate-200'
-                  }`}
-                >
-                  {t.text}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* TOP-RIGHT: Earth Radar Minimap, Zone Level & Quick Controls */}
-        <div className="pointer-events-auto flex flex-col items-end gap-2">
-          <div className="border border-slate-700/80 bg-[#0F1419]/90 p-2.5 shadow-2xl backdrop-blur-sm">
-            <div className="mb-1.5 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div
-                  className="truncate font-display text-sm font-bold tracking-wide uppercase"
-                  style={{ color: biomeMeta.color }}
-                >
-                  {hud.landmarkName}
-                </div>
-                <div className="font-mono text-[10px] text-slate-400 tabular-nums">
-                  Quái Lv.{hud.zoneLevel} · Cách căn cứ {hud.distanceFromBase}m
-                </div>
-              </div>
-              <div className="font-mono text-[10px] text-slate-500 tabular-nums">
-                {hud.playerTileX},{hud.playerTileY}
-              </div>
-            </div>
-
-            <div className="relative overflow-hidden border border-slate-700">
-              <canvas
-                ref={minimapRef}
-                width={148}
-                height={148}
-                className="block h-[148px] w-[148px] cursor-pointer"
-                onClick={onOpenWorldMap}
-                title="Mở Bản Đồ Địa Cầu (M)"
-              />
-            </div>
-
-            <div className="mt-2 flex items-center justify-between gap-1.5">
+          {/* TOP-RIGHT: Tight 2x2 Action Rail + Exact-Fit Square Radar (ZERO dead black space!) */}
+          <div className="pointer-events-auto flex items-start gap-1.5">
+            {/* 2x2 Compact Action Buttons */}
+            <div className="grid grid-cols-2 gap-1">
               <button
                 type="button"
                 onClick={onOpenCharacter}
-                className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap border border-amber-500/50 bg-amber-950/50 px-2 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-900/60 cursor-pointer"
+                className={`relative flex items-center justify-center border border-amber-500/60 bg-[#0F1419]/85 text-amber-300 hover:bg-amber-950/70 active:scale-95 cursor-pointer ${
+                  isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                }`}
+                title="Xưởng Trang Bị & Nâng Cấp (C)"
+                aria-label="Xưởng Trang Bị"
               >
-                <Wrench className="h-3.5 w-3.5" />
-                Nâng Cấp (C)
+                <Wrench className="h-4 w-4" />
+                {hud.skillPoints > 0 && (
+                  <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center bg-amber-400 px-0.5 font-mono text-[8px] font-black text-slate-950">
+                    {hud.skillPoints}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
                 onClick={onOpenWorldMap}
-                className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap border border-sky-500/50 bg-sky-950/50 px-2 py-1 text-[11px] font-bold text-sky-200 hover:bg-sky-900/60 cursor-pointer"
+                className={`flex items-center justify-center border border-sky-500/60 bg-[#0F1419]/85 text-sky-300 hover:bg-sky-950/70 active:scale-95 cursor-pointer ${
+                  isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                }`}
+                title="Bản Đồ Địa Cầu (M)"
+                aria-label="Bản Đồ Địa Cầu"
               >
-                <MapIcon className="h-3.5 w-3.5" />
-                Địa Cầu (M)
+                <MapIcon className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={onToggleMute}
-                className="border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/85 text-slate-300 hover:bg-slate-800 active:scale-95 cursor-pointer ${
+                  isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                }`}
                 title={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+                aria-label="Âm thanh"
               >
-                {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                {muted ? <VolumeX className="h-4 w-4 text-slate-400" /> : <Volume2 className="h-4 w-4" />}
               </button>
               <button
                 type="button"
                 onClick={onPause}
-                className="border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/85 text-slate-200 hover:bg-slate-800 active:scale-95 cursor-pointer ${
+                  isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                }`}
                 title="Tạm dừng (Esc)"
+                aria-label="Tạm dừng"
               >
-                <Pause className="h-3.5 w-3.5" />
+                <Pause className="h-4 w-4" />
               </button>
+            </div>
+
+            {/* Exact-Fit Square Radar Frame */}
+            <div
+              className="flex flex-col border border-slate-700/80 bg-[#0F1419]/85 p-1 shadow-xl backdrop-blur-xs"
+              style={{ width: radarSize + 10 }}
+            >
+              <div
+                className="truncate text-center font-display text-[10px] font-bold tracking-wide uppercase leading-tight"
+                style={{ color: biomeMeta.color }}
+                title={hud.landmarkName}
+              >
+                {hud.landmarkName}
+              </div>
+              <div
+                className="relative mt-0.5 overflow-hidden border border-slate-700/90"
+                style={{ width: radarSize, height: radarSize }}
+              >
+                <canvas
+                  ref={minimapRef}
+                  width={128}
+                  height={128}
+                  className="block h-full w-full cursor-pointer"
+                  onClick={onOpenWorldMap}
+                  title="Chạm để mở Bản Đồ Địa Cầu (M)"
+                />
+                <div className="pointer-events-none absolute right-0 bottom-0 left-0 bg-[#0F1419]/78 px-1 py-0.5 text-center font-mono text-[8px] font-semibold text-slate-300 tabular-nums">
+                  Lv.{hud.zoneLevel} · {hud.distanceFromBase}m
+                </div>
+              </div>
             </div>
           </div>
         </div>
+
+        {/* Portrait-only alerts below top bar */}
+        {isNarrowPortrait && <div className="flex justify-center">{centerAlerts}</div>}
       </div>
 
-      {/* BOTTOM BAR: Interact Prompt + Weapon Belt & Tactical Items */}
-      <div className="flex flex-col items-center gap-2.5">
+      {/* BOTTOM CONTROLS */}
+      <div className="flex flex-col gap-1.5">
+        {/* Tappable Compact Interact Prompt */}
         {hud.interactPrompt && (
-          <div className="border border-amber-500/70 bg-[#0F1419]/92 px-4 py-2 text-center shadow-xl">
-            <div className="text-xs font-bold text-amber-300">
-              [E] {hud.interactPrompt.label}
-            </div>
-            <div className="text-[11px] text-slate-400">{hud.interactPrompt.sublabel}</div>
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={onInteract}
+              className="pointer-events-auto border border-amber-500/80 bg-[#0F1419]/90 px-3.5 py-1.5 text-center shadow-xl active:scale-95 cursor-pointer"
+            >
+              <span className="text-xs font-bold text-amber-300">
+                {isTouchOrCompact ? 'Chạm: ' : '[E] '}
+                {hud.interactPrompt.label}
+              </span>
+            </button>
           </div>
         )}
 
-        <div className="pointer-events-auto flex items-center gap-2 border border-slate-700/80 bg-[#0F1419]/92 px-3 py-2 shadow-2xl backdrop-blur-sm">
-          {/* 4 Contra Weapons */}
-          <div className="flex items-center gap-1.5">
-            {WEAPON_ORDER.map((wId, idx) => {
-              const def = WEAPONS[wId];
-              const unlocked = hud.unlockedWeapons.includes(wId);
-              const active = hud.activeWeapon === wId;
-              const lv = hud.weaponLevels[wId] ?? 1;
-              return (
+        {isTouchOrCompact ? (
+          /* MOBILE / LANDSCAPE PHONE TOUCH HUD */
+          <div className="flex flex-col gap-1.5">
+            {isNarrowPortrait && (
+              <div className="flex justify-center">
+                <div className="pointer-events-auto flex items-center gap-1 border border-slate-700/75 bg-[#0F1419]/82 p-1 backdrop-blur-xs">
+                  {WEAPON_ORDER.map((wId) => {
+                    const def = WEAPONS[wId];
+                    const unlocked = hud.unlockedWeapons.includes(wId);
+                    const active = hud.activeWeapon === wId;
+                    const lv = hud.weaponLevels[wId] ?? 1;
+                    return (
+                      <button
+                        key={wId}
+                        type="button"
+                        disabled={!unlocked}
+                        onClick={() => onSelectWeapon(wId)}
+                        className={`flex h-9 w-11 flex-col items-center justify-center border transition-colors ${
+                          active
+                            ? 'border-amber-400 bg-amber-500/25 text-white'
+                            : unlocked
+                            ? 'border-slate-700 bg-slate-900/85 text-slate-300'
+                            : 'border-slate-800 bg-slate-950/60 text-slate-600'
+                        }`}
+                      >
+                        <span
+                          className="font-display text-sm font-extrabold leading-none"
+                          style={{ color: unlocked ? def.color : '#475569' }}
+                        >
+                          {def.code}
+                        </span>
+                        <span className="mt-0.5 font-mono text-[8px] text-slate-400 tabular-nums">
+                          {unlocked ? `${lv}` : '—'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-end justify-between gap-2">
+              {/* Left Thumb: Translucent Virtual Joystick */}
+              <div className="pointer-events-auto">
+                <MobileJoystick onMove={onJoystickMove} />
+              </div>
+
+              {/* Center (Landscape): Compact 4-Weapon Switcher */}
+              {!isNarrowPortrait && (
+                <div className="pointer-events-auto flex items-center gap-1 border border-slate-700/75 bg-[#0F1419]/82 p-1 backdrop-blur-xs">
+                  {WEAPON_ORDER.map((wId) => {
+                    const def = WEAPONS[wId];
+                    const unlocked = hud.unlockedWeapons.includes(wId);
+                    const active = hud.activeWeapon === wId;
+                    const lv = hud.weaponLevels[wId] ?? 1;
+                    return (
+                      <button
+                        key={wId}
+                        type="button"
+                        disabled={!unlocked}
+                        onClick={() => onSelectWeapon(wId)}
+                        className={`flex h-10 w-10 flex-col items-center justify-center border transition-colors ${
+                          active
+                            ? 'border-amber-400 bg-amber-500/25 text-white'
+                            : unlocked
+                            ? 'border-slate-700 bg-slate-900/85 text-slate-300'
+                            : 'border-slate-800 bg-slate-950/60 text-slate-600'
+                        }`}
+                      >
+                        <span
+                          className="font-display text-sm font-extrabold leading-none"
+                          style={{ color: unlocked ? def.color : '#475569' }}
+                        >
+                          {def.code}
+                        </span>
+                        <span className="mt-0.5 font-mono text-[8px] text-slate-400 tabular-nums">
+                          {unlocked ? `${lv}` : '—'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Right Thumb: Tactile Circular Action Buttons (Dodge · Grenade · Heal) */}
+              <div className="pointer-events-auto flex items-end gap-1.5">
                 <button
-                  key={wId}
                   type="button"
-                  disabled={!unlocked}
-                  onClick={() => onSelectWeapon(wId)}
-                  className={`relative flex h-12 w-16 flex-col items-center justify-center border transition-colors ${
-                    active
-                      ? 'border-amber-400 bg-amber-500/20 text-white'
-                      : unlocked
-                      ? 'border-slate-700 bg-slate-900/90 text-slate-300 hover:border-slate-500 cursor-pointer'
-                      : 'border-slate-800 bg-slate-950/70 text-slate-600 cursor-not-allowed'
-                  }`}
-                  title={unlocked ? `${def.name} (Lv.${lv}/100)` : `Mở khoá ${def.name} trong Xưởng (C)`}
+                  onClick={onDodgeRoll}
+                  disabled={hud.stamina < 24}
+                  className="flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-sky-400/75 bg-[#0F1419]/80 text-sky-300 shadow-lg active:scale-95 disabled:opacity-40"
+                  aria-label="Né đòn"
                 >
-                  <span className="absolute top-0.5 left-1 font-mono text-[9px] text-slate-500">
-                    {idx + 1}
-                  </span>
-                  <span
-                    className="font-display text-lg font-extrabold leading-none"
-                    style={{ color: unlocked ? def.color : '#475569' }}
-                  >
-                    {def.code}
-                  </span>
-                  <span className="mt-0.5 font-mono text-[9px] text-slate-400 tabular-nums">
-                    {unlocked ? `Lv.${lv}` : 'Khoá'}
-                  </span>
+                  <Wind className="h-4 w-4" />
+                  <span className="text-[8px] font-bold uppercase">Né</span>
                 </button>
-              );
-            })}
-          </div>
 
-          <div className="mx-1 h-8 w-px bg-slate-800" />
+                <button
+                  type="button"
+                  onClick={onThrowGrenade}
+                  disabled={hud.grenades <= 0 || hud.grenadeCooldown > 0}
+                  className="flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-orange-500/80 bg-[#0F1419]/80 text-orange-300 shadow-lg active:scale-95 disabled:opacity-40"
+                  aria-label="Ném Lựu Đạn"
+                >
+                  <Flame className="h-4 w-4" />
+                  <span className="font-mono text-[9px] font-bold tabular-nums">{hud.grenades}</span>
+                </button>
 
-          {/* Tactical Grenade & Medkit */}
-          <button
-            type="button"
-            onClick={onThrowGrenade}
-            disabled={hud.grenades <= 0 || hud.grenadeCooldown > 0}
-            className="flex h-12 min-w-[68px] flex-col items-center justify-center border border-slate-700 bg-slate-900/90 px-2 text-slate-200 hover:border-orange-400 disabled:opacity-45 cursor-pointer"
-            title="Ném Lựu Đạn (Phím Q)"
-          >
-            <div className="flex items-center gap-1 text-orange-400">
-              <Flame className="h-3.5 w-3.5" />
-              <span className="font-mono text-xs font-bold tabular-nums">
-                {hud.grenades}/{hud.maxGrenades}
-              </span>
+                <button
+                  type="button"
+                  onClick={onUseMedkit}
+                  disabled={hud.medkits <= 0 || hud.hp >= hud.maxHp}
+                  className="flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-emerald-500/80 bg-[#0F1419]/80 text-emerald-300 shadow-lg active:scale-95 disabled:opacity-40"
+                  aria-label="Hồi máu"
+                >
+                  <Heart className="h-4 w-4" />
+                  <span className="font-mono text-[9px] font-bold tabular-nums">{hud.medkits}</span>
+                </button>
+              </div>
             </div>
-            <span className="text-[10px] text-slate-400">Lựu đạn (Q)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onUseMedkit}
-            disabled={hud.medkits <= 0 || hud.hp >= hud.maxHp}
-            className="flex h-12 min-w-[68px] flex-col items-center justify-center border border-slate-700 bg-slate-900/90 px-2 text-slate-200 hover:border-emerald-400 disabled:opacity-45 cursor-pointer"
-            title="Dùng Túi Cứu Thương (Phím F)"
-          >
-            <div className="flex items-center gap-1 text-emerald-400">
-              <Heart className="h-3.5 w-3.5" />
-              <span className="font-mono text-xs font-bold tabular-nums">
-                {hud.medkits}/{hud.maxMedkits}
-              </span>
-            </div>
-            <span className="text-[10px] text-slate-400">Hồi máu (F)</span>
-          </button>
-
-          <div className="hidden items-center gap-1.5 pl-2 text-[11px] text-slate-400 lg:flex">
-            <Crosshair className="h-3.5 w-3.5 text-slate-500" />
-            <span>Click để di chuyển · Tự bắn &amp; Tự nhặt đồ</span>
           </div>
-        </div>
+        ) : (
+          /* DESKTOP BOTTOM WEAPON BELT */
+          <div className="flex justify-center">
+            <div className="pointer-events-auto flex items-center gap-1.5 border border-slate-700/80 bg-[#0F1419]/88 px-2.5 py-1.5 shadow-2xl backdrop-blur-xs">
+              {WEAPON_ORDER.map((wId, idx) => {
+                const def = WEAPONS[wId];
+                const unlocked = hud.unlockedWeapons.includes(wId);
+                const active = hud.activeWeapon === wId;
+                const lv = hud.weaponLevels[wId] ?? 1;
+                return (
+                  <button
+                    key={wId}
+                    type="button"
+                    disabled={!unlocked}
+                    onClick={() => onSelectWeapon(wId)}
+                    className={`relative flex h-11 w-14 flex-col items-center justify-center border transition-colors ${
+                      active
+                        ? 'border-amber-400 bg-amber-500/20 text-white'
+                        : unlocked
+                        ? 'border-slate-700 bg-slate-900/90 text-slate-300 hover:border-slate-500 cursor-pointer'
+                        : 'border-slate-800 bg-slate-950/70 text-slate-600 cursor-not-allowed'
+                    }`}
+                    title={unlocked ? `${def.name} (Lv.${lv}/100)` : `Mở khoá ${def.name} trong Xưởng (C)`}
+                  >
+                    <span className="absolute top-0.5 left-1 font-mono text-[8px] text-slate-500">
+                      {idx + 1}
+                    </span>
+                    <span
+                      className="font-display text-base font-extrabold leading-none"
+                      style={{ color: unlocked ? def.color : '#475569' }}
+                    >
+                      {def.code}
+                    </span>
+                    <span className="mt-0.5 font-mono text-[8px] text-slate-400 tabular-nums">
+                      {unlocked ? `Lv.${lv}` : 'Khoá'}
+                    </span>
+                  </button>
+                );
+              })}
+
+              <div className="mx-0.5 h-7 w-px bg-slate-800" />
+
+              <button
+                type="button"
+                onClick={onThrowGrenade}
+                disabled={hud.grenades <= 0 || hud.grenadeCooldown > 0}
+                className="flex h-11 min-w-[60px] flex-col items-center justify-center border border-slate-700 bg-slate-900/90 px-2 text-slate-200 hover:border-orange-400 disabled:opacity-45 cursor-pointer"
+                title="Ném Lựu Đạn (Q)"
+              >
+                <div className="flex items-center gap-1 text-orange-400">
+                  <Flame className="h-3.5 w-3.5" />
+                  <span className="font-mono text-[11px] font-bold tabular-nums">
+                    {hud.grenades}/{hud.maxGrenades}
+                  </span>
+                </div>
+                <span className="text-[9px] text-slate-400">Lựu (Q)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onUseMedkit}
+                disabled={hud.medkits <= 0 || hud.hp >= hud.maxHp}
+                className="flex h-11 min-w-[60px] flex-col items-center justify-center border border-slate-700 bg-slate-900/90 px-2 text-slate-200 hover:border-emerald-400 disabled:opacity-45 cursor-pointer"
+                title="Túi Y Tế (F)"
+              >
+                <div className="flex items-center gap-1 text-emerald-400">
+                  <Heart className="h-3.5 w-3.5" />
+                  <span className="font-mono text-[11px] font-bold tabular-nums">
+                    {hud.medkits}/{hud.maxMedkits}
+                  </span>
+                </div>
+                <span className="text-[9px] text-slate-400">Máu (F)</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -92,56 +92,57 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
   const sortedLandmarks = [...EARTH_LANDMARKS].sort((a, b) => a.recommendedLevel - b.recommendedLevel);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 safe-modal sm:p-4 backdrop-blur-sm">
+      <div className="flex max-h-[94dvh] w-full max-w-5xl flex-col border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-3">
-            <Compass className="h-5 w-5 text-sky-400" />
-            <div>
-              <h2 className="font-display text-2xl font-extrabold tracking-wide text-white uppercase">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2 sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <Compass className="h-5 w-5 shrink-0 text-sky-400" />
+            <div className="min-w-0">
+              <h2 className="truncate font-display text-lg sm:text-2xl font-extrabold tracking-wide text-white uppercase">
                 Bản Đồ Địa Cầu 3000×3000
               </h2>
-              <p className="text-xs text-slate-400">
-                Càng ra xa Căn Cứ Địa Cầu, quái càng mạnh tới Lv.100 ở 4 Rìa Cực Địa Cầu · Đã khám phá{' '}
+              <p className="text-[11px] sm:text-xs text-slate-400">
+                Đã khám phá{' '}
                 <span className="font-mono font-bold text-emerald-400 tabular-nums">
                   {hud.discoveredLandmarks.length}/{EARTH_LANDMARKS.length}
                 </span>{' '}
-                địa danh
+                địa danh · 4 Rìa Cực Lv.100
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+            className="shrink-0 border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+            aria-label="Đóng"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="grid flex-1 gap-5 overflow-hidden p-5 md:grid-cols-[420px_1fr]">
+        <div className="grid flex-1 gap-3 sm:gap-4 overflow-y-auto p-3 sm:p-5 short-landscape:grid-cols-[220px_1fr] short-landscape:overflow-hidden short-landscape:p-3 md:grid-cols-[420px_1fr] md:overflow-hidden">
           {/* Left: Full Earth Atlas */}
-          <div className="flex flex-col items-center">
+          <div className="flex flex-col items-center justify-center">
             <div className="border border-slate-700 bg-[#0a1016] p-1">
               <canvas
                 ref={mapCanvasRef}
                 width={420}
                 height={420}
-                className="block h-[340px] w-[340px] sm:h-[420px] sm:w-[420px]"
+                className="block h-[230px] w-[230px] sm:h-[320px] sm:w-[320px] short-landscape:h-[205px] short-landscape:w-[205px] md:h-[420px] md:w-[420px]"
               />
             </div>
-            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
-              <span className="text-red-400">● Bạn đang đứng</span>
-              <span className="text-sky-400">■ Đã mở dịch chuyển</span>
-              <span className="text-amber-400">■ Chưa khám phá</span>
-              <span className="text-rose-400">■ Rìa Địa Cầu Lv.100</span>
+            <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 text-[10px] sm:text-[11px] text-slate-400">
+              <span className="text-red-400">● Bạn</span>
+              <span className="text-sky-400">■ Đã mở</span>
+              <span className="text-amber-400">■ Chưa mở</span>
+              <span className="text-rose-400">■ Rìa Lv.100</span>
             </div>
           </div>
 
           {/* Right: Landmark Fast Travel List */}
-          <div className="flex flex-col overflow-hidden border border-slate-800 bg-[#141C24]">
+          <div className="flex min-h-[200px] short-landscape:min-h-0 flex-col overflow-hidden border border-slate-800 bg-[#141C24]">
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-slate-300">
               <span>Các Địa Danh Trái Đất</span>
               <span className="font-mono text-slate-400">Dịch Chuyển Nhanh</span>

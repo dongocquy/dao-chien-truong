@@ -67,35 +67,36 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
   const pouchCost = pouchUpgradeCost(hud.pouchLevel);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 safe-modal sm:p-4 backdrop-blur-sm">
+      <div className="flex max-h-[94dvh] w-full max-w-4xl flex-col border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div>
-            <h2 className="font-display text-2xl font-extrabold tracking-wide text-white uppercase">
-              Xưởng Trang Bị &amp; Nâng Cấp Lv.100
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2 sm:px-5 sm:py-3.5">
+          <div className="min-w-0">
+            <h2 className="truncate font-display text-lg sm:text-2xl font-extrabold tracking-wide text-white uppercase">
+              Xưởng Trang Bị Lv.100
             </h2>
-            <p className="text-xs text-slate-400">
-              Cấp {hud.level}/{hud.maxLevel} · Lực Chiến{' '}
+            <p className="text-[11px] sm:text-xs text-slate-400">
+              Lv.{hud.level}/{hud.maxLevel} · LC{' '}
               <span className="font-mono font-bold text-sky-300 tabular-nums">
                 {hud.combatPower.toLocaleString()}
               </span>{' '}
-              · Phòng Thủ{' '}
+              · Thủ{' '}
               <span className="font-mono font-bold text-emerald-400 tabular-nums">
                 {hud.totalDef.toLocaleString()}
               </span>{' '}
-              (Giảm {hud.damageReductionPct}% sát thương)
+              (-{hud.damageReductionPct}%)
             </p>
           </div>
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-1.5 font-mono text-sm font-bold text-amber-300 tabular-nums">
-              <Wrench className="h-4 w-4 text-amber-400" />
-              {hud.scrap.toLocaleString()} Scrap
+          <div className="flex shrink-0 items-center gap-2 sm:gap-4">
+            <div className="flex items-center gap-1 font-mono text-xs sm:text-sm font-bold text-amber-300 tabular-nums">
+              <Wrench className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-amber-400" />
+              {hud.scrap.toLocaleString()}
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+              className="border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+              aria-label="Đóng"
             >
               <X className="h-4 w-4" />
             </button>
@@ -103,47 +104,47 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
         </div>
 
         {/* Segmented Tabs */}
-        <div className="grid grid-cols-3 border-b border-slate-800 bg-[#141C24] text-xs font-bold uppercase tracking-wider">
+        <div className="grid grid-cols-3 border-b border-slate-800 bg-[#141C24] text-[11px] sm:text-xs font-bold uppercase tracking-wider">
           <button
             type="button"
             onClick={() => setTab('gear')}
-            className={`flex items-center justify-center gap-2 py-3 transition-colors cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 px-2 py-3 transition-colors cursor-pointer ${
               tab === 'gear'
                 ? 'border-b-2 border-amber-400 bg-[#0F1419] text-amber-300'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Shield className="h-4 w-4" />
-            Quần Áo Phòng Thủ
+            <Shield className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
+            <span className="truncate">Quần Áo</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('arsenal')}
-            className={`flex items-center justify-center gap-2 py-3 transition-colors cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 px-2 py-3 transition-colors cursor-pointer ${
               tab === 'arsenal'
                 ? 'border-b-2 border-amber-400 bg-[#0F1419] text-amber-300'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Crosshair className="h-4 w-4" />
-            Súng, Drone &amp; Chó Robot
+            <Crosshair className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
+            <span className="truncate">Súng &amp; Pet</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('stats')}
-            className={`flex items-center justify-center gap-2 py-3 transition-colors cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 px-2 py-3 transition-colors cursor-pointer ${
               tab === 'stats'
                 ? 'border-b-2 border-amber-400 bg-[#0F1419] text-amber-300'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <User className="h-4 w-4" />
-            Chỉ Số Đặc Nhiệm {hud.skillPoints > 0 ? `(+${hud.skillPoints})` : ''}
+            <User className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
+            <span className="truncate">Chỉ Số {hud.skillPoints > 0 ? `(+${hud.skillPoints})` : ''}</span>
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5">
           {tab === 'gear' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border border-slate-800 bg-[#141C24] px-4 py-2.5 text-xs text-slate-300">

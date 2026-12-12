@@ -32,8 +32,8 @@ export const NpcModal: React.FC<NpcModalProps> = ({
   const npc = NPCS.find((n) => n.id === npcId) ?? NPCS[0];
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-2xl border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 safe-modal sm:p-4 backdrop-blur-sm">
+      <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
         {/* Header with Pixel Portrait */}
         <div className="flex items-center justify-between border-b border-slate-800 p-4">
           <div className="flex items-center gap-4">
@@ -159,7 +159,7 @@ export const NpcModal: React.FC<NpcModalProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3">
                 <button
                   type="button"
                   disabled={hud.medkits >= hud.maxMedkits || hud.scrap < MEDKIT_COST}
