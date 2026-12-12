@@ -1,0 +1,6 @@
+{
+  "name": "Red Falcon: Đảo Chiến Trường",
+  "description": "Game nhập vai hành động thế giới mở 2.5D Pixel Art 16-bit phong cách Contra với 3 vùng sinh thái liền mạch, chiến đấu 360 độ, nhiệm vụ NPC, nâng cấp vũ khí và săn Boss.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
