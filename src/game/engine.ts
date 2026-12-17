@@ -22,15 +22,15 @@ import {
   GEAR_SLOT_LABELS,
   GEAR_SLOTS,
   generateGearDrop,
-  GRENADE_COST,
+  getGrenadeCost,
+  getMaxLevel,
+  getMaxPouchLevel,
+  getMedkitCost,
+  getWeaponConfig,
   loadStoredDifficulty,
-  MAX_LEVEL,
-  MAX_POUCH_LEVEL,
-  MEDKIT_COST,
   NPCS,
   PERK_ORDER,
   PERKS,
-  persistDifficulty,
   persistSavedGame,
   pouchUpgradeCost,
   RARITY_CONFIG,
@@ -44,6 +44,7 @@ import {
   WORLD_RADIUS_TILES,
   xpRequiredForLevel,
 } from './data';
+import { getActiveSystemConfig } from './systemConfigStore';
 import { clientToLocal, LANDSCAPE_STAGE_RESIZE_EVENT } from './viewport';
 import {
   drawAirDrop25D,
@@ -486,9 +487,11 @@ export class GameEngine {
   }
 
   private loadFromSave(save: SavedGameState): void {
+    const maxLv = getMaxLevel();
+    const maxPouch = getMaxPouchLevel();
     this.player.x = save.playerX;
     this.player.y = save.playerY;
-    this.level = Math.max(1, Math.min(MAX_LEVEL, save.level));
+    this.level = Math.max(1, Math.min(maxLv, save.level));
     this.xp = save.xp;
     this.skillPoints = save.skillPoints;
     this.scrap = save.scrap;
@@ -503,9 +506,9 @@ export class GameEngine {
       boots: { ...save.gear.boots },
     };
     this.gearUpgradeLevels = { ...save.gearUpgradeLevels };
-    this.droneLevel = Math.max(1, Math.min(MAX_LEVEL, save.droneLevel));
-    this.dogLevel = Math.max(1, Math.min(MAX_LEVEL, save.dogLevel));
-    this.pouchLevel = Math.max(1, Math.min(MAX_POUCH_LEVEL, save.pouchLevel));
+    this.droneLevel = Math.max(1, Math.min(maxLv, save.droneLevel));
+    this.dogLevel = Math.max(1, Math.min(maxLv, save.dogLevel));
+    this.pouchLevel = Math.max(1, Math.min(maxPouch, save.pouchLevel));
     this.attributes = { ...save.attributes };
     this.discoveredLandmarks = new Set(save.discoveredLandmarks.length ? save.discoveredLandmarks : ['lm_base']);
     this.defeatedRimBosses = new Set(save.defeatedRimBosses ?? []);
@@ -519,7 +522,7 @@ export class GameEngine {
     this.claimedAchievements = new Set(save.claimedAchievements ?? []);
     this.bestArenaWave = save.bestArenaWave ?? 0;
     this.pendingPerkDrafts = save.pendingPerkDrafts ?? 0;
-    this.difficulty = clampDifficulty(save.difficulty ?? loadStoredDifficulty());
+    this.difficulty = loadStoredDifficulty();
 
     this.drone.level = this.droneLevel;
     this.robotDog.level = this.dogLevel;
@@ -576,18 +579,15 @@ export class GameEngine {
     return this.difficulty;
   }
 
-  public setDifficulty(nextLevel: number): void {
-    const clamped = clampDifficulty(nextLevel);
-    if (clamped === this.difficulty) return;
-    const prevDm = computeDifficultyModifiers(this.difficulty);
-    const nextDm = computeDifficultyModifiers(clamped);
-    this.difficulty = clamped;
-    persistDifficulty(clamped);
+  public syncWithSystemConfig(prevMonsterHpMult: number, prevMonsterDmgMult: number, prevMonsterSpdMult: number): void {
+    const nextLevel = clampDifficulty(getActiveSystemConfig().difficulty.level);
+    const nextDm = computeDifficultyModifiers(nextLevel);
+    this.difficulty = nextLevel;
 
     // Rescale all currently active enemies live while preserving their current HP%
-    const hpScale = nextDm.monsterHpMult / Math.max(0.01, prevDm.monsterHpMult);
-    const dmgScale = nextDm.monsterDamageMult / Math.max(0.01, prevDm.monsterDamageMult);
-    const spdScale = nextDm.monsterSpeedMult / Math.max(0.01, prevDm.monsterSpeedMult);
+    const hpScale = nextDm.monsterHpMult / Math.max(0.01, prevMonsterHpMult);
+    const dmgScale = nextDm.monsterDamageMult / Math.max(0.01, prevMonsterDmgMult);
+    const spdScale = nextDm.monsterSpeedMult / Math.max(0.01, prevMonsterSpdMult);
     for (const e of this.enemies) {
       const hpRatio = e.hp / Math.max(1, e.maxHp);
       e.maxHp = Math.max(10, Math.round(e.maxHp * hpScale));
@@ -600,8 +600,8 @@ export class GameEngine {
     this.saveNow();
     this.emitHud();
     this.pushToast(
-      `Độ khó: ${clamped}/100 (Tăng mạnh nhân vật: ${nextDm.playerBoostPoints}/100 · Sức mạnh quái: ${nextDm.monsterPowerPoints}%)`,
-      clamped > 0 ? 'warning' : 'info'
+      `Hệ thống đã đồng bộ cấu hình mới (Độ khó: ${nextLevel}/${nextDm.maxDifficulty})`,
+      nextLevel > 0 ? 'warning' : 'info'
     );
   }
 
@@ -925,7 +925,8 @@ export class GameEngine {
   public useMedkit(): void {
     if (this.medkits <= 0 || this.hp >= this.maxHp) return;
     this.medkits -= 1;
-    const heal = Math.round(this.maxHp * 0.55);
+    const healPct = getActiveSystemConfig().combat.medkitHealPct;
+    const heal = Math.round(this.maxHp * healPct);
     this.hp = Math.min(this.maxHp, this.hp + heal);
     soundEngine.playHeal();
     this.spawnDamageText(this.player.x, this.player.y - 34, `+${heal} HP`, '#34D399', true);
@@ -934,7 +935,11 @@ export class GameEngine {
   }
 
   private getAutoGrenadeInterval(): number {
-    return Math.max(3.6, Number((6.0 - (this.pouchLevel - 1) * 0.12).toFixed(2)));
+    const c = getActiveSystemConfig().combat;
+    return Math.max(
+      c.autoGrenadeMinIntervalSec,
+      Number((c.autoGrenadeBaseIntervalSec - (this.pouchLevel - 1) * c.autoGrenadePouchReductionSec).toFixed(2))
+    );
   }
 
   private launchGrenadeAt(rawTx: number, rawTy: number, isSubCluster = false, customDamage?: number): void {
@@ -955,11 +960,13 @@ export class GameEngine {
       this.weaponLevels[this.activeWeapon] ?? 1,
       this.difficulty
     );
+    const grenadeMult = getActiveSystemConfig().combat.grenadeDamageMult;
     const dmg =
       customDamage ??
       Math.round(
         baseWeaponDmg *
           5.2 *
+          grenadeMult *
           (1 + this.attributes.firepower * 0.05 * dm.playerBonusRatio) *
           volcanicMult *
           (1 + (ach.damagePct * dm.playerBonusRatio) / 100)
@@ -1127,13 +1134,17 @@ export class GameEngine {
 
   public triggerOverdrive(): boolean {
     if (this.overdriveCharge < 100) return false;
+    const combatCfg = getActiveSystemConfig().combat;
     this.overdriveCharge = 0;
-    this.overdriveActiveTimer = 8.0;
+    this.overdriveActiveTimer = combatCfg.overdriveDurationSec;
     soundEngine.playOverdrive();
     this.triggerShake(10, 0.38);
     this.spawnRingParticle(this.player.x, this.player.y, '#FBBF24', 120);
     this.spawnDamageText(this.player.x, this.player.y - 48, 'QUÁ TẢI · KHÔNG KÍCH!', '#FDE047', true);
-    this.pushToast('KÍCH HOẠT KHÔNG KÍCH CHIẾN THUẬT & QUÁ TẢI 8 GIÂY!', 'reward');
+    this.pushToast(
+      `KÍCH HOẠT KHÔNG KÍCH CHIẾN THUẬT & QUÁ TẢI ${combatCfg.overdriveDurationSec} GIÂY!`,
+      'reward'
+    );
 
     const dm = computeDifficultyModifiers(this.difficulty);
     const baseWeaponDmg = weaponDamageAtLevel(
@@ -1145,16 +1156,18 @@ export class GameEngine {
     const strikeDmg = Math.round(
       baseWeaponDmg *
         9.5 *
+        combatCfg.airstrikeDamageMult *
         (1 + this.attributes.firepower * 0.06 * dm.playerBonusRatio) *
         (1 + (ach.damagePct * dm.playerBonusRatio) / 100)
     );
 
-    // Drop 6 orbital missile strikes targeting nearby enemy clusters (or ring around player)
+    // Drop orbital missile strikes targeting nearby enemy clusters
     const nearby = this.enemies
       .filter((e) => Math.hypot(e.x - this.player.x, e.y - this.player.y) < 560)
       .sort((a, b) => b.maxHp - a.maxHp);
 
-    for (let k = 0; k < 6; k++) {
+    const missileCount = combatCfg.overdriveMissileCount;
+    for (let k = 0; k < missileCount; k++) {
       let sx: number;
       let sy: number;
       if (nearby.length > 0) {
@@ -1162,7 +1175,7 @@ export class GameEngine {
         sx = pick.x + (Math.random() - 0.5) * 46;
         sy = pick.y + (Math.random() - 0.5) * 46;
       } else {
-        const ang = (k / 6) * Math.PI * 2;
+        const ang = (k / missileCount) * Math.PI * 2;
         sx = this.player.x + Math.cos(ang) * 160;
         sy = this.player.y + Math.sin(ang) * 160;
       }
@@ -1285,8 +1298,9 @@ export class GameEngine {
 
   public buyMedkit(): boolean {
     const maxM = computeMaxMedkits(this.pouchLevel);
-    if (this.medkits >= maxM || this.scrap < MEDKIT_COST) return false;
-    this.scrap -= MEDKIT_COST;
+    const cost = getMedkitCost();
+    if (this.medkits >= maxM || this.scrap < cost) return false;
+    this.scrap -= cost;
     this.medkits += 1;
     soundEngine.playPickup();
     this.emitHud();
@@ -1295,8 +1309,9 @@ export class GameEngine {
 
   public buyGrenade(): boolean {
     const maxG = computeMaxGrenades(this.pouchLevel);
-    if (this.grenades >= maxG || this.scrap < GRENADE_COST) return false;
-    this.scrap -= GRENADE_COST;
+    const cost = getGrenadeCost();
+    if (this.grenades >= maxG || this.scrap < cost) return false;
+    this.scrap -= cost;
     this.grenades += 1;
     soundEngine.playPickup();
     this.emitHud();
@@ -1313,7 +1328,7 @@ export class GameEngine {
 
   public unlockWeapon(id: WeaponId): boolean {
     if (this.unlockedWeapons.has(id)) return false;
-    const def = WEAPONS[id];
+    const def = getWeaponConfig(id);
     if (this.scrap < def.unlockCost) return false;
     this.scrap -= def.unlockCost;
     this.unlockedWeapons.add(id);
@@ -1329,10 +1344,11 @@ export class GameEngine {
 
   public upgradeWeapon(id: WeaponId, steps = 1): boolean {
     if (!this.unlockedWeapons.has(id)) return false;
+    const maxLv = getMaxLevel();
     let upgraded = 0;
     for (let i = 0; i < steps; i++) {
       const lv = this.weaponLevels[id] ?? 1;
-      if (lv >= MAX_LEVEL) break;
+      if (lv >= maxLv) break;
       const cost = upgradeCostForLevel(lv, 35);
       if (this.scrap < cost) break;
       this.scrap -= cost;
@@ -1341,17 +1357,18 @@ export class GameEngine {
     }
     if (upgraded === 0) return false;
     soundEngine.playLevelUp();
-    this.pushToast(`${WEAPONS[id].name} đạt Lv.${this.weaponLevels[id]}/${MAX_LEVEL}!`, 'reward');
+    this.pushToast(`${WEAPONS[id].name} đạt Lv.${this.weaponLevels[id]}/${maxLv}!`, 'reward');
     this.saveNow();
     this.emitHud();
     return true;
   }
 
   public upgradeGearSlot(slot: GearSlot, steps = 1): boolean {
+    const maxLv = getMaxLevel();
     let upgraded = 0;
     for (let i = 0; i < steps; i++) {
       const lv = this.gearUpgradeLevels[slot] ?? 1;
-      if (lv >= MAX_LEVEL) break;
+      if (lv >= maxLv) break;
       const cost = upgradeCostForLevel(lv, 28);
       if (this.scrap < cost) break;
       this.scrap -= cost;
@@ -1361,16 +1378,17 @@ export class GameEngine {
     if (upgraded === 0) return false;
     this.recomputeStats(true);
     soundEngine.playLevelUp();
-    this.pushToast(`Cường hoá ${GEAR_SLOT_LABELS[slot]} đạt Lv.${this.gearUpgradeLevels[slot]}/${MAX_LEVEL}!`, 'reward');
+    this.pushToast(`Cường hoá ${GEAR_SLOT_LABELS[slot]} đạt Lv.${this.gearUpgradeLevels[slot]}/${maxLv}!`, 'reward');
     this.saveNow();
     this.emitHud();
     return true;
   }
 
   public upgradeDrone(steps = 1): boolean {
+    const maxLv = getMaxLevel();
     let upgraded = 0;
     for (let i = 0; i < steps; i++) {
-      if (this.droneLevel >= MAX_LEVEL) break;
+      if (this.droneLevel >= maxLv) break;
       const cost = upgradeCostForLevel(this.droneLevel, 30);
       if (this.scrap < cost) break;
       this.scrap -= cost;
@@ -1380,16 +1398,17 @@ export class GameEngine {
     if (upgraded === 0) return false;
     this.drone.level = this.droneLevel;
     soundEngine.playLevelUp();
-    this.pushToast(`Drone Falcon-D1 nâng cấp đạt Lv.${this.droneLevel}/${MAX_LEVEL}!`, 'reward');
+    this.pushToast(`Drone Falcon-D1 nâng cấp đạt Lv.${this.droneLevel}/${maxLv}!`, 'reward');
     this.saveNow();
     this.emitHud();
     return true;
   }
 
   public upgradeDog(steps = 1): boolean {
+    const maxLv = getMaxLevel();
     let upgraded = 0;
     for (let i = 0; i < steps; i++) {
-      if (this.dogLevel >= MAX_LEVEL) break;
+      if (this.dogLevel >= maxLv) break;
       const cost = upgradeCostForLevel(this.dogLevel, 30);
       if (this.scrap < cost) break;
       this.scrap -= cost;
@@ -1399,14 +1418,14 @@ export class GameEngine {
     if (upgraded === 0) return false;
     this.robotDog.level = this.dogLevel;
     soundEngine.playLevelUp();
-    this.pushToast(`Chó Robot K9-Iron nâng cấp đạt Lv.${this.dogLevel}/${MAX_LEVEL}!`, 'reward');
+    this.pushToast(`Chó Robot K9-Iron nâng cấp đạt Lv.${this.dogLevel}/${maxLv}!`, 'reward');
     this.saveNow();
     this.emitHud();
     return true;
   }
 
   public upgradePouch(): boolean {
-    if (this.pouchLevel >= MAX_POUCH_LEVEL) return false;
+    if (this.pouchLevel >= getMaxPouchLevel()) return false;
     const cost = pouchUpgradeCost(this.pouchLevel);
     if (this.scrap < cost) return false;
     this.scrap -= cost;
@@ -2011,7 +2030,7 @@ export class GameEngine {
     this.arenaNextWaveTimer -= dt;
     if (this.arenaNextWaveTimer <= 0) {
       this.arenaWave += 1;
-      const waveLevel = Math.min(MAX_LEVEL, Math.max(this.level, this.level + Math.floor((this.arenaWave - 1) * 1.6)));
+      const waveLevel = Math.min(getMaxLevel(), Math.max(this.level, this.level + Math.floor((this.arenaWave - 1) * 1.6)));
       const count = Math.min(22, 6 + this.arenaWave * 2);
       const kinds: EnemyKind[] = ['soldier', 'flamer', 'sniper', 'frost_golem', 'heavy_mech', 'magma_tank'];
 
@@ -2102,8 +2121,9 @@ export class GameEngine {
       }
     }
 
+    const worldCfg = getActiveSystemConfig().world;
     const playerDistTiles = Math.hypot(this.player.x / TILE_SIZE, this.player.y / TILE_SIZE);
-    if (playerDistTiles < 24) return; // Safe inside Earth Base perimeter
+    if (playerDistTiles < worldCfg.safeBaseRadiusTiles) return; // Safe inside Earth Base perimeter
 
     // Check if near any Landmark that should spawn a Regional Boss or Rim Overlord
     for (const lm of EARTH_LANDMARKS) {
@@ -2114,13 +2134,13 @@ export class GameEngine {
 
       if (distToLm < 620) {
         const alreadySpawned = this.enemies.some((e) => e.landmarkId === lm.id);
-        if (!alreadySpawned && lm.recommendedLevel >= 30) {
+        if (!alreadySpawned && lm.recommendedLevel >= worldCfg.bossSpawnMinLandmarkLevel) {
           this.spawnLandmarkBoss(lm.id, lm.name, lm.recommendedLevel, lx, ly - 90, Boolean(lm.isRim));
         }
       }
     }
 
-    const targetMobCount = Math.min(18, 11 + Math.floor(this.currentZoneLevel / 14));
+    const targetMobCount = Math.min(worldCfg.maxMobCap, worldCfg.baseMobCap + Math.floor(this.currentZoneLevel / 14));
     const currentRegulars = this.enemies.filter((e) => !e.isBoss).length;
     if (currentRegulars >= targetMobCount) return;
 
@@ -2177,8 +2197,9 @@ export class GameEngine {
       const dist = 410 + Math.random() * 340;
       const ex = this.player.x + Math.cos(ang) * dist;
       const ey = this.player.y + Math.sin(ang) * dist;
+      const worldCfg = getActiveSystemConfig().world;
       const distTiles = Math.hypot(ex / TILE_SIZE, ey / TILE_SIZE);
-      if (distTiles < 24 || distTiles >= WORLD_RADIUS_TILES - 8) continue;
+      if (distTiles < worldCfg.safeBaseRadiusTiles || distTiles >= WORLD_RADIUS_TILES - 8) continue;
 
       const tile = this.world.getTile(Math.floor(ex / TILE_SIZE), Math.floor(ey / TILE_SIZE));
       if (isSolidTile(tile)) continue;
@@ -2186,7 +2207,7 @@ export class GameEngine {
       const biome = this.world.getBiomeAtWorld(ex, ey);
       const zoneLv = this.world.getZoneLevelAtWorld(ex, ey);
       const kind = this.pickEnemyKindForBiome(biome, zoneLv);
-      const isElite = kind !== 'supply_drone' && Math.random() < 0.14;
+      const isElite = kind !== 'supply_drone' && Math.random() < worldCfg.eliteSpawnChance;
 
       this.spawnEnemy(kind, zoneLv, ex, ey, isElite);
       return;
@@ -2194,9 +2215,10 @@ export class GameEngine {
   }
 
   private spawnEnemy(kind: EnemyKind, level: number, x: number, y: number, isElite: boolean): void {
+    const worldCfg = getActiveSystemConfig().world;
     const dm = computeDifficultyModifiers(this.difficulty);
-    const hpMult = enemyHpMultiplier(level, this.difficulty) * (isElite ? 2.4 : 1);
-    const dmgMult = enemyDamageMultiplier(level, this.difficulty) * (isElite ? 1.35 : 1);
+    const hpMult = enemyHpMultiplier(level, this.difficulty) * (isElite ? worldCfg.eliteHpMult : 1);
+    const dmgMult = enemyDamageMultiplier(level, this.difficulty) * (isElite ? worldCfg.eliteDamageMult : 1);
 
     const baseTable: Record<EnemyKind, { hp: number; dmg: number; speed: number; radius: number; z: number; xp: number; scrap: number }> = {
       soldier: { hp: 52, dmg: 11, speed: 84, radius: 13, z: 0, xp: 24, scrap: 14 },
@@ -2310,7 +2332,7 @@ export class GameEngine {
   }
 
   private updatePlayerCombat(): void {
-    const wDef = WEAPONS[this.activeWeapon];
+    const wDef = getWeaponConfig(this.activeWeapon);
     const autoTarget = this.autoFireEnabled
       ? this.findClosestEnemyToCursor(this.player.x, this.player.y, wDef.range, true)
       : null;
@@ -2342,7 +2364,7 @@ export class GameEngine {
 
   private fireActiveWeapon(): void {
     const dm = computeDifficultyModifiers(this.difficulty);
-    const wDef = WEAPONS[this.activeWeapon];
+    const wDef = getWeaponConfig(this.activeWeapon);
     const wLv = this.weaponLevels[this.activeWeapon] ?? 1;
     const isEvolved = this.evolvedWeapons.has(this.activeWeapon);
     const sets = computeActiveSetCounts(this.gear);
@@ -3231,10 +3253,14 @@ export class GameEngine {
     // Combo Streak & Overdrive Charge
     this.comboCount += 1;
     this.comboTimer = 5.0;
+    const sysCfg = getActiveSystemConfig();
     const sets = computeActiveSetCounts(this.gear);
     const cyberOverdriveMult = (sets.cyber ?? 0) >= 4 ? 2.0 : 1.0;
     const baseCharge = e.isBoss ? 36 : e.isElite ? 16 : 6.5;
-    this.overdriveCharge = Math.min(100, this.overdriveCharge + baseCharge * cyberOverdriveMult);
+    this.overdriveCharge = Math.min(
+      100,
+      this.overdriveCharge + baseCharge * cyberOverdriveMult * sysCfg.combat.overdriveChargeMult
+    );
 
     // Vampiric Perk Lifesteal on kill (scaled by difficulty boost ratio)
     const dm = computeDifficultyModifiers(this.difficulty);
@@ -3261,28 +3287,43 @@ export class GameEngine {
     const luckBonus = luckyLv * 6 * dm.playerBonusRatio;
 
     // Grant XP
-    this.grantXp(Math.max(1, Math.round(e.xpReward * lootMult)));
+    this.grantXp(Math.max(1, Math.round(e.xpReward * lootMult * sysCfg.economy.xpGainMult)));
 
     // Drop Scrap
-    this.spawnPickup(e.x, e.y, 'scrap', Math.max(1, Math.round(e.scrapReward * lootMult)));
+    this.spawnPickup(
+      e.x,
+      e.y,
+      'scrap',
+      Math.max(1, Math.round(e.scrapReward * lootMult * sysCfg.economy.scrapGainMult))
+    );
 
     // Drop consumables occasionally
-    if (Math.random() < (e.isBoss ? 0.9 : 0.12)) {
+    if (Math.random() < (e.isBoss ? 0.9 : sysCfg.economy.medkitDropChance)) {
       this.spawnPickup(e.x + (Math.random() - 0.5) * 28, e.y + (Math.random() - 0.5) * 24, 'medkit', 1);
     }
-    if (Math.random() < (e.isBoss ? 0.9 : 0.1)) {
+    if (Math.random() < (e.isBoss ? 0.9 : sysCfg.economy.grenadeDropChance)) {
       this.spawnPickup(e.x + (Math.random() - 0.5) * 28, e.y + (Math.random() - 0.5) * 24, 'grenade', 1);
     }
 
     // Medium drop rate for Global Vacuum Magnet item (pulls ALL drops on the entire map!)
-    const magnetChance = e.isBoss || e.isConvoy ? 0.85 : e.isElite ? 0.38 : 0.15;
+    const magnetChance =
+      e.isBoss || e.isConvoy
+        ? sysCfg.economy.magnetDropChanceBoss
+        : e.isElite
+        ? sysCfg.economy.magnetDropChanceElite
+        : sysCfg.economy.magnetDropChanceNormal;
     if (Math.random() < magnetChance) {
       this.spawnPickup(e.x + (Math.random() - 0.5) * 34, e.y + (Math.random() - 0.5) * 28, 'magnet', 1);
     }
 
     // Drop Biome-Themed Clothing / Armor Gear!
     const dropBiome = this.world.getBiomeAtWorld(e.x, e.y);
-    const gearDropChance = e.isBoss || e.isConvoy ? 1.0 : e.isElite || e.kind === 'supply_drone' ? 1.0 : 0.36;
+    const gearDropChance =
+      e.isBoss || e.isConvoy
+        ? 1.0
+        : e.isElite || e.kind === 'supply_drone'
+        ? 1.0
+        : sysCfg.economy.gearDropChanceNormal;
     const gearRolls = e.kind === 'rim_overlord' ? 3 : e.isBoss || e.isConvoy ? 2 : 1;
     for (let r = 0; r < gearRolls; r++) {
       if (Math.random() < gearDropChance) {
@@ -3361,11 +3402,12 @@ export class GameEngine {
   }
 
   private grantXp(amount: number): void {
-    if (this.level >= MAX_LEVEL) return;
+    const maxLv = getMaxLevel();
+    if (this.level >= maxLv) return;
     this.xp += amount;
     let leveledUp = false;
     let shouldOfferDraft = false;
-    while (this.level < MAX_LEVEL && this.xp >= xpRequiredForLevel(this.level)) {
+    while (this.level < maxLv && this.xp >= xpRequiredForLevel(this.level)) {
       this.xp -= xpRequiredForLevel(this.level);
       this.level += 1;
       this.skillPoints += 2;
@@ -3380,7 +3422,7 @@ export class GameEngine {
       soundEngine.playLevelUp();
       this.spawnRingParticle(this.player.x, this.player.y, '#FBBF24', 56);
       this.spawnDamageText(this.player.x, this.player.y - 46, `LÊN CẤP ${this.level}!`, '#FBBF24', true);
-      this.pushToast(`Chúc mừng! Đặc nhiệm đạt Cấp ${this.level}/${MAX_LEVEL} (+2 Điểm Kỹ Năng)!`, 'quest');
+      this.pushToast(`Chúc mừng! Đặc nhiệm đạt Cấp ${this.level}/${maxLv} (+2 Điểm Kỹ Năng)!`, 'quest');
       this.saveNow();
       if (shouldOfferDraft) {
         this.queuePerkDraft(true);
@@ -3454,7 +3496,7 @@ export class GameEngine {
     const fxY = byDrone ? this.drone.y - 26 : this.player.y - 34;
 
     if (p.kind === 'magnet') {
-      this.magnetSweepTimer = 2.8;
+      this.magnetSweepTimer = getActiveSystemConfig().economy.magnetSweepDurationSec;
       soundEngine.playShieldPulse();
       this.spawnRingParticle(this.player.x, this.player.y, '#38BDF8', 165);
       this.spawnSparkBurst(this.player.x, this.player.y - 10, '#38BDF8', 16);
@@ -3850,7 +3892,7 @@ export class GameEngine {
       stamina: Math.round(this.stamina),
       maxStamina: this.maxStamina,
       level: this.level,
-      maxLevel: MAX_LEVEL,
+      maxLevel: getMaxLevel(),
       xp: Math.round(this.xp),
       xpToNext: xpRequiredForLevel(this.level),
       skillPoints: this.skillPoints,

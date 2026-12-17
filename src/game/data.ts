@@ -18,6 +18,15 @@ import {
   WeaponId,
 } from './types';
 
+import {
+  computeDifficultyFromConfig,
+  DifficultyModifiers,
+  getDifficultyTierInfo,
+} from '../../shared/systemConfig';
+import { getActiveSystemConfig } from './systemConfigStore';
+
+export type { DifficultyModifiers };
+
 export const ASSETS = {
   titleKeyArt: '/src/assets/images/title_key_art_1797057495185.jpg',
   portraitCommander: '/src/assets/images/portrait_commander_1797057496050.jpg',
@@ -27,113 +36,63 @@ export const ASSETS = {
 } as const;
 
 export const SAVE_STORAGE_KEY = 'red_falcon_earth_save_v2';
-export const DIFFICULTY_STORAGE_KEY = 'red_falcon_difficulty_v2';
 
 export const TILE_SIZE = 32;
 export const WORLD_RADIUS_TILES = 1500; // 3000 x 3000 tiles (~96,000 x 96,000 px!)
-export const MAX_LEVEL = 100;
-export const MAX_POUCH_LEVEL = 20;
-export const MAX_DIFFICULTY = 100;
 
-/** Previous Difficulty 70/100 values promoted to the new Difficulty 0 (baseline) */
-const BASELINE_PLAYER_BONUS = 0.3;
-const BASELINE_PLAYER_POWER = 0.51;
-const BASELINE_RESOURCE_GAIN = 0.475;
-const BASELINE_MONSTER_HP = 1.7;
-const BASELINE_MONSTER_DAMAGE = 1.7;
-const BASELINE_MONSTER_SPEED = 1.175;
-const BASELINE_MONSTER_FIRE_RATE = 1.21;
-
-export interface DifficultyModifiers {
-  level: number; // 0..100
-  playerBoostPoints: number; // 100 -> 0 (giảm 1 điểm mỗi +1 độ khó)
-  monsterPowerPoints: number; // 100 -> 200 (tăng 1 điểm mỗi +1 độ khó)
-  /** Effective multiplier for Perks, Sets, Achievements, Skill Attributes, Luck (0.30 at D=0 -> 0.00 at D=100) */
-  playerBonusRatio: number;
-  /** Effective multiplier for Weapon, Companion, Grenade, Airstrike, Gear DEF/HP (0.51 at D=0 -> 0.16 at D=100) */
-  playerPowerMult: number;
-  /** Effective multiplier for XP & Scrap gain (0.475 at D=0 -> 0.15 at D=100) */
-  resourceGainMult: number;
-  /** Effective Monster HP multiplier (1.70x at D=0 -> 3.40x at D=100) */
-  monsterHpMult: number;
-  /** Effective Monster Damage multiplier (1.70x at D=0 -> 3.40x at D=100) */
-  monsterDamageMult: number;
-  /** Effective Monster speed multiplier (1.175x at D=0 -> 1.469x at D=100) */
-  monsterSpeedMult: number;
-  /** Effective Monster fire-rate multiplier (1.21x at D=0 -> 1.573x at D=100) */
-  monsterFireRateMult: number;
-  /** Relative display metrics normalized to Difficulty 0 = 100% / 1.00x */
-  relativeBonusRatio: number;
-  relativePowerRatio: number;
-  relativeResourceRatio: number;
-  relativeMonsterMult: number;
-  relativeMonsterSpeedMult: number;
-  relativeMonsterFireRateMult: number;
+export function getMaxLevel(): number {
+  return getActiveSystemConfig().world.maxLevel;
 }
 
-export function clampDifficulty(val: number): number {
-  if (!Number.isFinite(val)) return 0;
-  return Math.max(0, Math.min(MAX_DIFFICULTY, Math.round(val)));
+export function getMaxPouchLevel(): number {
+  return getActiveSystemConfig().world.maxPouchLevel;
 }
 
-export function computeDifficultyModifiers(difficulty: number): DifficultyModifiers {
-  const level = clampDifficulty(difficulty);
-  const playerBoostPoints = 100 - level;
-  const monsterPowerPoints = 100 + level;
+export function getMaxDifficulty(): number {
+  return getActiveSystemConfig().difficulty.maxDifficulty;
+}
 
-  const relativeBonusRatio = playerBoostPoints / 100; // 1.00 -> 0.00 (-1%/pt)
-  const relativePowerRatio = 0.31 + 0.69 * relativeBonusRatio; // 1.00 -> 0.31
-  const relativeResourceRatio = 0.32 + 0.68 * relativeBonusRatio; // 1.00 -> 0.32
-  const relativeMonsterMult = monsterPowerPoints / 100; // 1.00x -> 2.00x (+1%/pt)
-  const relativeMonsterSpeedMult = 1 + level * 0.0025; // 1.00x -> 1.25x
-  const relativeMonsterFireRateMult = 1 + level * 0.003; // 1.00x -> 1.30x
+export function getMedkitCost(): number {
+  return getActiveSystemConfig().economy.medkitCost;
+}
 
+export function getGrenadeCost(): number {
+  return getActiveSystemConfig().economy.grenadeCost;
+}
+
+export function getWeaponConfig(id: WeaponId): WeaponDef {
+  const base = WEAPONS[id];
+  const cfg = getActiveSystemConfig();
+  const ov = cfg.weapons[id];
   return {
-    level,
-    playerBoostPoints,
-    monsterPowerPoints,
-    playerBonusRatio: BASELINE_PLAYER_BONUS * relativeBonusRatio,
-    playerPowerMult: BASELINE_PLAYER_POWER * relativePowerRatio,
-    resourceGainMult: BASELINE_RESOURCE_GAIN * relativeResourceRatio,
-    monsterHpMult: BASELINE_MONSTER_HP * relativeMonsterMult,
-    monsterDamageMult: BASELINE_MONSTER_DAMAGE * relativeMonsterMult,
-    monsterSpeedMult: BASELINE_MONSTER_SPEED * relativeMonsterSpeedMult,
-    monsterFireRateMult: BASELINE_MONSTER_FIRE_RATE * relativeMonsterFireRateMult,
-    relativeBonusRatio,
-    relativePowerRatio,
-    relativeResourceRatio,
-    relativeMonsterMult,
-    relativeMonsterSpeedMult,
-    relativeMonsterFireRateMult,
+    ...base,
+    unlockCost: Math.round(ov.unlockCost * cfg.world.weaponUnlockCostMult),
+    baseDamage: ov.baseDamage,
+    fireInterval: ov.fireInterval,
+    bulletSpeed: ov.bulletSpeed,
+    range: ov.range,
   };
 }
 
-export function getDifficultyTier(difficulty: number): { label: string; color: string } {
-  const d = clampDifficulty(difficulty);
-  if (d === 0) return { label: 'Cơ Bản', color: '#34D399' };
-  if (d < 25) return { label: 'Thử Thách', color: '#38BDF8' };
-  if (d < 50) return { label: 'Khắc Nghiệt', color: '#FBBF24' };
-  if (d < 75) return { label: 'Ác Mộng', color: '#FB923C' };
-  if (d < 100) return { label: 'Địa Ngục', color: '#F87171' };
-  return { label: 'Tận Thế 100', color: '#EF4444' };
+export function clampDifficulty(val: number): number {
+  const maxD = getMaxDifficulty();
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(0, Math.min(maxD, Math.round(val)));
+}
+
+export function computeDifficultyModifiers(difficulty?: number): DifficultyModifiers {
+  const cfg = getActiveSystemConfig();
+  return computeDifficultyFromConfig(cfg, difficulty);
+}
+
+export function getDifficultyTier(difficulty?: number): { label: string; color: string } {
+  const cfg = getActiveSystemConfig();
+  const d = clampDifficulty(difficulty ?? cfg.difficulty.level);
+  return getDifficultyTierInfo(d, cfg.difficulty.maxDifficulty);
 }
 
 export function loadStoredDifficulty(): number {
-  try {
-    const raw = localStorage.getItem(DIFFICULTY_STORAGE_KEY);
-    if (raw === null) return 0;
-    return clampDifficulty(Number(raw));
-  } catch {
-    return 0;
-  }
-}
-
-export function persistDifficulty(level: number): void {
-  try {
-    localStorage.setItem(DIFFICULTY_STORAGE_KEY, String(clampDifficulty(level)));
-  } catch {
-    // Ignore storage errors
-  }
+  return clampDifficulty(getActiveSystemConfig().difficulty.level);
 }
 
 export const RARITY_CONFIG: Record<
@@ -640,9 +599,6 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
 
 export const WEAPON_ORDER: WeaponId[] = ['R', 'S', 'M', 'L'];
 
-export const MEDKIT_COST = 40;
-export const GRENADE_COST = 30;
-
 export const NPCS: NpcDef[] = [
   {
     id: 'commander',
@@ -685,28 +641,29 @@ export const NPCS: NpcDef[] = [
 // --- SCALING MATH (Lv. 1 -> Lv. 100) ---
 
 export function computeZoneLevel(distTiles: number): number {
+  const maxLv = getMaxLevel();
   if (distTiles <= 38) return 1;
   const normalized = Math.max(0, Math.min(1, (distTiles - 38) / (WORLD_RADIUS_TILES - 120)));
-  return Math.max(1, Math.min(MAX_LEVEL, Math.floor(1 + Math.pow(normalized, 0.94) * 99)));
+  return Math.max(1, Math.min(maxLv, Math.floor(1 + Math.pow(normalized, 0.94) * (maxLv - 1))));
 }
 
-export function enemyHpMultiplier(level: number, difficulty = 0): number {
+export function enemyHpMultiplier(level: number, difficulty?: number): number {
   const dm = computeDifficultyModifiers(difficulty);
   return Math.pow(1.072, level - 1) * (1 + (level - 1) * 0.14) * dm.monsterHpMult;
 }
 
-export function enemyDamageMultiplier(level: number, difficulty = 0): number {
+export function enemyDamageMultiplier(level: number, difficulty?: number): number {
   const dm = computeDifficultyModifiers(difficulty);
   return Math.pow(1.055, level - 1) * (1 + (level - 1) * 0.08) * dm.monsterDamageMult;
 }
 
 export function xpRequiredForLevel(level: number): number {
-  if (level >= MAX_LEVEL) return 999999999;
+  if (level >= getMaxLevel()) return 999999999;
   return Math.floor(85 * Math.pow(1.075, level - 1) + level * 45);
 }
 
-export function weaponDamageAtLevel(id: WeaponId, lv: number, difficulty = 0): number {
-  const def = WEAPONS[id];
+export function weaponDamageAtLevel(id: WeaponId, lv: number, difficulty?: number): number {
+  const def = getWeaponConfig(id);
   const dm = computeDifficultyModifiers(difficulty);
   return Math.max(
     1,
@@ -714,29 +671,32 @@ export function weaponDamageAtLevel(id: WeaponId, lv: number, difficulty = 0): n
   );
 }
 
-export function weaponFireIntervalAtLevel(id: WeaponId, lv: number, difficulty = 0): number {
-  const def = WEAPONS[id];
+export function weaponFireIntervalAtLevel(id: WeaponId, lv: number, difficulty?: number): number {
+  const def = getWeaponConfig(id);
   const dm = computeDifficultyModifiers(difficulty);
   const speedBonus = Math.min(0.45, (lv - 1) * 0.0045) * dm.playerBonusRatio;
-  return Math.max(0.048, def.fireInterval * (1 - speedBonus));
+  return Math.max(0.04, def.fireInterval * (1 - speedBonus));
 }
 
 export function upgradeCostForLevel(currentLevel: number, baseCost = 35): number {
-  if (currentLevel >= MAX_LEVEL) return 0;
-  return Math.round(baseCost * Math.pow(1.058, currentLevel - 1) + currentLevel * 12);
+  if (currentLevel >= getMaxLevel()) return 0;
+  const mult = getActiveSystemConfig().economy.upgradeCostMult;
+  return Math.max(1, Math.round((baseCost * Math.pow(1.058, currentLevel - 1) + currentLevel * 12) * mult));
 }
 
-export function companionDamageAtLevel(kind: 'drone' | 'dog', lv: number, difficulty = 0): number {
+export function companionDamageAtLevel(kind: 'drone' | 'dog', lv: number, difficulty?: number): number {
   const base = kind === 'drone' ? 12 : 14;
   const dm = computeDifficultyModifiers(difficulty);
+  const compMult = getActiveSystemConfig().combat.companionDamageMult;
   return Math.max(
     1,
-    Math.round(base * Math.pow(1.066, lv - 1) * (1 + (lv - 1) * 0.14) * dm.playerPowerMult)
+    Math.round(base * Math.pow(1.066, lv - 1) * (1 + (lv - 1) * 0.14) * dm.playerPowerMult * compMult)
   );
 }
 
 export function pouchUpgradeCost(level: number): number {
-  return Math.round(60 * Math.pow(1.22, level - 1));
+  const mult = getActiveSystemConfig().economy.upgradeCostMult;
+  return Math.max(1, Math.round(60 * Math.pow(1.22, level - 1) * mult));
 }
 
 export function computeMaxMedkits(pouchLevel: number): number {
@@ -768,7 +728,7 @@ export function generateGearDrop(
   forcedSetId?: GearSetId
 ): GearItem {
   const slot = forcedSlot ?? GEAR_SLOTS[Math.floor(Math.random() * GEAR_SLOTS.length)];
-  const itemLevel = Math.max(1, Math.min(MAX_LEVEL, zoneLevel + Math.floor(Math.random() * 3) - 1));
+  const itemLevel = Math.max(1, Math.min(getMaxLevel(), zoneLevel + Math.floor(Math.random() * 3) - 1));
   const setId = forcedSetId ?? biomeToGearSet(biome);
 
   let rarity: GearRarity = forcedRarity ?? 'common';
@@ -890,7 +850,8 @@ export function computeTotalDefenseAndHp(
 
 export function computeDamageReduction(totalDef: number, attackerLevel: number): number {
   const levelArmorCurve = 80 * Math.pow(1.058, attackerLevel - 1);
-  return Math.min(0.86, totalDef / (totalDef + levelArmorCurve));
+  const cap = getActiveSystemConfig().combat.maxDamageReductionCap;
+  return Math.min(cap, totalDef / (totalDef + levelArmorCurve));
 }
 
 export function computeSalvageValue(item: GearItem): number {
@@ -908,6 +869,7 @@ export function createStarterGear(): Record<GearSlot, GearItem> {
 }
 
 export function createNewSaveState(): SavedGameState {
+  const cfg = getActiveSystemConfig();
   return {
     version: 2,
     savedAt: Date.now(),
@@ -917,9 +879,9 @@ export function createNewSaveState(): SavedGameState {
     level: 1,
     xp: 0,
     skillPoints: 0,
-    scrap: 80,
-    medkits: 3,
-    grenades: 4,
+    scrap: cfg.economy.starterScrap,
+    medkits: cfg.economy.starterMedkits,
+    grenades: cfg.economy.starterGrenades,
     activeWeapon: 'R',
     unlockedWeapons: ['R'],
     weaponLevels: { R: 1, S: 1, M: 1, L: 1 },

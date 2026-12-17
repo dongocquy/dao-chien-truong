@@ -2,8 +2,8 @@ import React from 'react';
 import { Flame, Heart, Map as MapIcon, Shield, Swords, Wrench, X } from 'lucide-react';
 import {
   EARTH_LANDMARKS,
-  GRENADE_COST,
-  MEDKIT_COST,
+  getGrenadeCost,
+  getMedkitCost,
   NPCS,
 } from '../game/data';
 import { HudSnapshot } from '../game/types';
@@ -34,6 +34,8 @@ export const NpcModal: React.FC<NpcModalProps> = ({
   onLeaveArena,
 }) => {
   const npc = NPCS.find((n) => n.id === npcId) ?? NPCS[0];
+  const medkitCost = getMedkitCost();
+  const grenadeCost = getGrenadeCost();
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 safe-modal sm:p-4 backdrop-blur-sm">
@@ -180,7 +182,7 @@ export const NpcModal: React.FC<NpcModalProps> = ({
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3">
                 <button
                   type="button"
-                  disabled={hud.medkits >= hud.maxMedkits || hud.scrap < MEDKIT_COST}
+                  disabled={hud.medkits >= hud.maxMedkits || hud.scrap < medkitCost}
                   onClick={onBuyMedkit}
                   className="flex items-center justify-between border border-slate-700 bg-[#141C24] px-3.5 py-2.5 text-xs font-bold text-slate-200 hover:border-emerald-500 disabled:opacity-40 cursor-pointer"
                 >
@@ -188,11 +190,11 @@ export const NpcModal: React.FC<NpcModalProps> = ({
                     <Heart className="h-3.5 w-3.5" />
                     Mua Túi Y Tế ({hud.medkits}/{hud.maxMedkits})
                   </span>
-                  <span className="font-mono text-amber-300 tabular-nums">{MEDKIT_COST}</span>
+                  <span className="font-mono text-amber-300 tabular-nums">{medkitCost}</span>
                 </button>
                 <button
                   type="button"
-                  disabled={hud.grenades >= hud.maxGrenades || hud.scrap < GRENADE_COST}
+                  disabled={hud.grenades >= hud.maxGrenades || hud.scrap < grenadeCost}
                   onClick={onBuyGrenade}
                   className="flex items-center justify-between border border-slate-700 bg-[#141C24] px-3.5 py-2.5 text-xs font-bold text-slate-200 hover:border-orange-500 disabled:opacity-40 cursor-pointer"
                 >
@@ -200,7 +202,7 @@ export const NpcModal: React.FC<NpcModalProps> = ({
                     <Flame className="h-3.5 w-3.5" />
                     Mua Lựu Đạn ({hud.grenades}/{hud.maxGrenades})
                   </span>
-                  <span className="font-mono text-amber-300 tabular-nums">{GRENADE_COST}</span>
+                  <span className="font-mono text-amber-300 tabular-nums">{grenadeCost}</span>
                 </button>
               </div>
             </div>

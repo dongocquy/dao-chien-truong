@@ -28,7 +28,6 @@ interface CombatHudProps {
   onPause: () => void;
   onOpenCharacter: () => void;
   onOpenWorldMap: () => void;
-  onOpenDifficulty: () => void;
   onOpenPerkDraft: () => void;
   onTriggerOverdrive: () => void;
   onLeaveArena: () => void;
@@ -115,7 +114,6 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   onPause,
   onOpenCharacter,
   onOpenWorldMap,
-  onOpenDifficulty,
   onOpenPerkDraft,
   onTriggerOverdrive,
   onLeaveArena,
@@ -334,18 +332,13 @@ export const CombatHud: React.FC<CombatHudProps> = ({
             <div className="flex items-center justify-between gap-1 font-mono text-[11px] font-bold tabular-nums">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-amber-400">LV.{hud.level}</span>
-                <button
-                  type="button"
-                  onClick={onOpenDifficulty}
-                  className="shrink-0 whitespace-nowrap border border-slate-700/80 bg-slate-900/90 px-1 py-0 font-mono text-[9px] font-extrabold leading-tight hover:border-amber-400 cursor-pointer"
-                  style={{
-                    color: diffTier.color,
-                    borderColor: hud.difficulty > 0 ? `${diffTier.color}88` : undefined,
-                  }}
-                  title={`Quản Trị Độ Khó (Admin): ${hud.difficulty}/100 · ${diffTier.label}`}
+                <span
+                  className="shrink-0 font-mono text-[10px] font-bold"
+                  style={{ color: diffTier.color }}
+                  title={`Độ khó máy chủ: ${hud.difficulty} · ${diffTier.label}`}
                 >
                   ĐK.{hud.difficulty}
-                </button>
+                </span>
                 {!isNarrowPortrait && (
                   <>
                     <span className="text-slate-600">·</span>

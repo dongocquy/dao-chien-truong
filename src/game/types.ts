@@ -1,6 +1,6 @@
 export type GameScreen = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER' | 'VICTORY';
 
-export type ActiveModal = 'NONE' | 'NPC_DIALOGUE' | 'CHARACTER' | 'WORLD_MAP' | 'PERK_DRAFT' | 'DIFFICULTY';
+export type ActiveModal = 'NONE' | 'NPC_DIALOGUE' | 'CHARACTER' | 'WORLD_MAP' | 'PERK_DRAFT';
 
 export type BiomeId =
   | 'BASE'

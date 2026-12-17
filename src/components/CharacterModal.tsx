@@ -23,8 +23,9 @@ import {
   GEAR_SLOT_LABELS,
   GEAR_SLOTS,
   getDifficultyTier,
-  MAX_LEVEL,
-  MAX_POUCH_LEVEL,
+  getMaxLevel,
+  getMaxPouchLevel,
+  getWeaponConfig,
   PERK_ORDER,
   PERKS,
   pouchUpgradeCost,
@@ -33,7 +34,6 @@ import {
   WEAPON_EVOLUTIONS,
   WEAPON_ORDER,
   weaponDamageAtLevel,
-  WEAPONS,
 } from '../game/data';
 import { AchievementId, GearSlot, HudSnapshot, PlayerAttributes, WeaponId } from '../game/types';
 
@@ -76,10 +76,11 @@ function getAchievementProgressFromHud(hud: HudSnapshot, id: AchievementId): num
 }
 
 function computeMultiUpgradeCost(currentLv: number, steps: number, baseCost: number): { count: number; total: number } {
+  const maxLv = getMaxLevel();
   let total = 0;
   let count = 0;
   for (let i = 0; i < steps; i++) {
-    if (currentLv + i >= MAX_LEVEL) break;
+    if (currentLv + i >= maxLv) break;
     total += upgradeCostForLevel(currentLv + i, baseCost);
     count += 1;
   }
@@ -233,7 +234,8 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                   const eff = computeEffectiveGearStats(item, upgLv, hud.difficulty);
                   const cost1 = upgradeCostForLevel(upgLv, 28);
                   const multi10 = computeMultiUpgradeCost(upgLv, 10, 28);
-                  const isMax = upgLv >= MAX_LEVEL;
+                  const maxLv = getMaxLevel();
+                  const isMax = upgLv >= maxLv;
 
                   return (
                     <div
@@ -260,7 +262,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                               {rConf.label} · Lv.{item.itemLevel}
                             </div>
                             <div className="text-amber-300">
-                              Cường hoá {upgLv}/{MAX_LEVEL}
+                              Cường hoá {upgLv}/{maxLv}
                             </div>
                           </div>
                         </div>
@@ -308,14 +310,14 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3 border border-slate-800 bg-[#141C24] p-4">
                 <div>
                   <div className="font-display text-base font-bold uppercase text-white">
-                    Balo Chiến Thuật (Lv.{hud.pouchLevel}/{MAX_POUCH_LEVEL})
+                    Balo Chiến Thuật (Lv.{hud.pouchLevel}/{getMaxPouchLevel()})
                   </div>
                   <div className="text-xs text-slate-400">
                     Sức chứa hiện tại: {computeMaxMedkits(hud.pouchLevel)} Túi Y Tế ·{' '}
                     {computeMaxGrenades(hud.pouchLevel)} Lựu Đạn (nâng cấp sẽ nạp đầy ngay).
                   </div>
                 </div>
-                {hud.pouchLevel < MAX_POUCH_LEVEL ? (
+                {hud.pouchLevel < getMaxPouchLevel() ? (
                   <button
                     type="button"
                     disabled={hud.scrap < pouchCost}
@@ -403,7 +405,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                         </div>
                       </div>
                       <span className="font-mono text-sm font-bold text-amber-300 tabular-nums">
-                        Lv.{hud.droneLevel}/{MAX_LEVEL}
+                        Lv.{hud.droneLevel}/{getMaxLevel()}
                       </span>
                     </div>
                     <div className="mt-2 font-mono text-xs text-slate-200 tabular-nums">
@@ -419,8 +421,10 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                       </div>
                     </div>
                     <div className="mt-3 flex gap-2 border-t border-slate-800 pt-3">
-                      {hud.droneLevel >= MAX_LEVEL ? (
-                        <span className="font-mono text-xs font-bold text-amber-400">ĐÃ ĐẠT LV.100</span>
+                      {hud.droneLevel >= getMaxLevel() ? (
+                        <span className="font-mono text-xs font-bold text-amber-400">
+                          ĐÃ ĐẠT LV.{getMaxLevel()}
+                        </span>
                       ) : (
                         <>
                           <button
@@ -437,7 +441,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                             onClick={() => onUpgradeDrone(10)}
                             className="whitespace-nowrap border border-amber-500/60 bg-amber-950/50 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-900/60 disabled:opacity-40 cursor-pointer"
                           >
-                            +{Math.min(10, MAX_LEVEL - hud.droneLevel)} Lv
+                            +{Math.min(10, getMaxLevel() - hud.droneLevel)} Lv
                           </button>
                         </>
                       )}
@@ -464,7 +468,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                         </div>
                       </div>
                       <span className="font-mono text-sm font-bold text-amber-300 tabular-nums">
-                        Lv.{hud.dogLevel}/{MAX_LEVEL}
+                        Lv.{hud.dogLevel}/{getMaxLevel()}
                       </span>
                     </div>
                     <div className="mt-2 font-mono text-xs text-slate-200 tabular-nums">
@@ -480,8 +484,10 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                       </div>
                     </div>
                     <div className="mt-3 flex gap-2 border-t border-slate-800 pt-3">
-                      {hud.dogLevel >= MAX_LEVEL ? (
-                        <span className="font-mono text-xs font-bold text-amber-400">ĐÃ ĐẠT LV.100</span>
+                      {hud.dogLevel >= getMaxLevel() ? (
+                        <span className="font-mono text-xs font-bold text-amber-400">
+                          ĐÃ ĐẠT LV.{getMaxLevel()}
+                        </span>
                       ) : (
                         <>
                           <button
@@ -498,7 +504,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                             onClick={() => onUpgradeDog(10)}
                             className="whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-900/60 disabled:opacity-40 cursor-pointer"
                           >
-                            +{Math.min(10, MAX_LEVEL - hud.dogLevel)} Lv
+                            +{Math.min(10, getMaxLevel() - hud.dogLevel)} Lv
                           </button>
                         </>
                       )}
@@ -515,11 +521,12 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                 </h3>
                 <div className="grid gap-3 short-landscape:grid-cols-2 md:grid-cols-2">
                   {WEAPON_ORDER.map((wId) => {
-                    const def = WEAPONS[wId];
+                    const def = getWeaponConfig(wId);
                     const evo = WEAPON_EVOLUTIONS[wId];
                     const unlocked = hud.unlockedWeapons.includes(wId);
                     const evolved = hud.evolvedWeapons.includes(wId);
                     const lv = hud.weaponLevels[wId] ?? 1;
+                    const maxLv = getMaxLevel();
                     const cost1 = upgradeCostForLevel(lv, 35);
                     const dmg = weaponDamageAtLevel(wId, lv, hud.difficulty);
                     const count = def.projectileCount(lv);
@@ -553,7 +560,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                           </div>
                           {unlocked && (
                             <span className="font-mono text-xs font-bold text-amber-300 tabular-nums">
-                              Lv.{lv}/{MAX_LEVEL}
+                              Lv.{lv}/{maxLv}
                             </span>
                           )}
                         </div>
@@ -581,8 +588,10 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                             >
                               Mở Khoá ({def.unlockCost.toLocaleString()} Scrap)
                             </button>
-                          ) : lv >= MAX_LEVEL ? (
-                            <span className="font-mono text-xs font-bold text-amber-400">ĐÃ ĐẠT LV.100</span>
+                          ) : lv >= maxLv ? (
+                            <span className="font-mono text-xs font-bold text-amber-400">
+                              ĐÃ ĐẠT LV.{maxLv}
+                            </span>
                           ) : (
                             <>
                               <button
@@ -599,7 +608,7 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                                 onClick={() => onUpgradeWeapon(wId, 10)}
                                 className="whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-900/60 disabled:opacity-40 cursor-pointer"
                               >
-                                +{Math.min(10, MAX_LEVEL - lv)} Lv
+                                +{Math.min(10, maxLv - lv)} Lv
                               </button>
                             </>
                           )}
