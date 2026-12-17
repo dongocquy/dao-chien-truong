@@ -1,6 +1,6 @@
 export type GameScreen = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER' | 'VICTORY';
 
-export type ActiveModal = 'NONE' | 'NPC_DIALOGUE' | 'CHARACTER' | 'WORLD_MAP';
+export type ActiveModal = 'NONE' | 'NPC_DIALOGUE' | 'CHARACTER' | 'WORLD_MAP' | 'PERK_DRAFT' | 'DIFFICULTY';
 
 export type BiomeId =
   | 'BASE'
@@ -26,16 +26,92 @@ export type GearSlot = 'helmet' | 'jacket' | 'pants' | 'boots';
 
 export type GearRarity = 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
 
+export type GearSetId = 'jungle' | 'desert' | 'arctic' | 'volcanic' | 'cyber';
+
+export type PerkId =
+  | 'vampiric'
+  | 'chain_lightning'
+  | 'cluster_grenade'
+  | 'ricochet'
+  | 'cryo_rounds'
+  | 'rapid_reload'
+  | 'drone_overclock'
+  | 'lucky_scavenger';
+
+export type AchievementId =
+  | 'kills_50'
+  | 'kills_300'
+  | 'landmarks_6'
+  | 'landmarks_all'
+  | 'loot_100'
+  | 'level_50'
+  | 'level_100'
+  | 'rim_all'
+  | 'arena_wave_5';
+
 export interface GearItem {
   id: string;
   slot: GearSlot;
   name: string;
   rarity: GearRarity;
+  setId: GearSetId;
   itemLevel: number; // 1..100
   def: number;
   hpBonus: number;
   speedBonus: number; // % bonus (0..25)
   powerScore: number;
+}
+
+export interface GearSetDef {
+  id: GearSetId;
+  name: string;
+  color: string;
+  regionHint: string;
+  bonus2Label: string;
+  bonus4Label: string;
+}
+
+export interface PerkDef {
+  id: PerkId;
+  name: string;
+  shortDesc: string;
+  detailAtLevel: (lv: number) => string;
+  maxLevel: number;
+  accentColor: string;
+  synergyWeapon?: WeaponId;
+}
+
+export interface WeaponEvolutionDef {
+  weaponId: WeaponId;
+  evolvedName: string;
+  requiredPerk: PerkId;
+  requiredWeaponLevel: number;
+  requiredPerkLevel: number;
+  description: string;
+  color: string;
+}
+
+export interface PerkDraftChoice {
+  kind: 'perk' | 'evolution';
+  perkId?: PerkId;
+  weaponId?: WeaponId;
+  title: string;
+  subtitle: string;
+  description: string;
+  currentLevel: number;
+  nextLevel: number;
+  maxLevel: number;
+  accentColor: string;
+}
+
+export interface AchievementDef {
+  id: AchievementId;
+  name: string;
+  description: string;
+  target: number;
+  rewardLabel: string;
+  bonusType: 'damage' | 'fireRate' | 'speed' | 'defense' | 'loot' | 'hp' | 'all';
+  bonusPct: number;
 }
 
 export type EnemyKind =
@@ -125,6 +201,13 @@ export interface SavedGameState {
   totalLootCollected: number;
   maxDistanceTiles: number;
   playTimeSec: number;
+  // Extended RPG Progression (migrated safely from older v2 saves)
+  perks?: Partial<Record<PerkId, number>>;
+  evolvedWeapons?: WeaponId[];
+  claimedAchievements?: AchievementId[];
+  bestArenaWave?: number;
+  pendingPerkDrafts?: number;
+  difficulty?: number; // 0..100 admin difficulty
 }
 
 export interface ActiveBossHud {
@@ -138,10 +221,26 @@ export interface ActiveBossHud {
   portrait?: string;
 }
 
+export interface WorldEventHud {
+  kind: 'airdrop' | 'convoy';
+  label: string;
+  distanceMeters: number;
+  progressPct: number; // 0..100 capture progress or remaining HP
+  timeLeftSec: number;
+}
+
+export interface ArenaHudState {
+  active: boolean;
+  wave: number;
+  bestWave: number;
+  enemiesRemaining: number;
+  nextWaveCountdown: number;
+}
+
 export interface MinimapEntity {
   dx: number; // relative offset from player in tiles (-radarRadius..radarRadius)
   dy: number;
-  kind: 'npc' | 'enemy' | 'elite' | 'boss' | 'landmark' | 'loot';
+  kind: 'npc' | 'enemy' | 'elite' | 'boss' | 'landmark' | 'loot' | 'event';
   unlocked?: boolean;
 }
 
@@ -154,6 +253,8 @@ export interface ToastMessage {
 export interface HudSnapshot {
   hp: number;
   maxHp: number;
+  shieldHp: number;
+  maxShieldHp: number;
   totalDef: number;
   damageReductionPct: number;
   stamina: number;
@@ -171,12 +272,25 @@ export interface HudSnapshot {
   activeWeapon: WeaponId;
   unlockedWeapons: WeaponId[];
   weaponLevels: Record<WeaponId, number>;
+  evolvedWeapons: WeaponId[];
   gear: Record<GearSlot, GearItem>;
   gearUpgradeLevels: Record<GearSlot, number>;
+  activeSetCounts: Partial<Record<GearSetId, number>>;
   droneLevel: number;
   dogLevel: number;
   pouchLevel: number;
   attributes: PlayerAttributes;
+  perks: Partial<Record<PerkId, number>>;
+  pendingPerkDrafts: number;
+  perkDraftChoices: PerkDraftChoice[] | null;
+  claimedAchievements: AchievementId[];
+  claimableAchievements: AchievementId[];
+  overdriveCharge: number; // 0..100
+  overdriveActiveTimer: number;
+  comboCount: number;
+  comboTimer: number;
+  worldEvent: WorldEventHud | null;
+  arena: ArenaHudState;
   biome: BiomeId;
   landmarkName: string;
   zoneLevel: number;
@@ -199,12 +313,17 @@ export interface HudSnapshot {
   playTimeSec: number;
   minimapEntities: MinimapEntity[];
   grenadeCooldown: number;
+  autoGrenadeCooldown: number;
+  autoGrenadeInterval: number;
   companions: {
     droneLocked: boolean;
     droneLooting: boolean;
+    droneTier: number;
     dogLocked: boolean;
+    dogTier: number;
     lockedTargetName: string | null;
   };
   autoFireEnabled: boolean;
   combatPower: number;
+  difficulty: number; // 0..100
 }

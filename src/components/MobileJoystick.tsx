@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { clientToLocal } from '../game/viewport';
 
 interface MobileJoystickProps {
   onMove: (dx: number, dy: number) => void;
@@ -14,11 +15,11 @@ export const MobileJoystick: React.FC<MobileJoystickProps> = ({ onMove }) => {
   const updateFromPoint = (clientX: number, clientY: number) => {
     const el = baseRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const dx = clientX - cx;
-    const dy = clientY - cy;
+    const local = clientToLocal(el, clientX, clientY);
+    const cx = el.clientWidth / 2;
+    const cy = el.clientHeight / 2;
+    const dx = local.x - cx;
+    const dy = local.y - cy;
     const dist = Math.hypot(dx, dy);
     const clamped = Math.min(maxRadius, dist);
     const angle = Math.atan2(dy, dx);

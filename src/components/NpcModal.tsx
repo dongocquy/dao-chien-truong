@@ -1,5 +1,5 @@
 import React from 'react';
-import { Flame, Heart, Map as MapIcon, Shield, Wrench, X } from 'lucide-react';
+import { Flame, Heart, Map as MapIcon, Shield, Swords, Wrench, X } from 'lucide-react';
 import {
   EARTH_LANDMARKS,
   GRENADE_COST,
@@ -17,6 +17,8 @@ interface NpcModalProps {
   onFullHeal: () => void;
   onBuyMedkit: () => void;
   onBuyGrenade: () => void;
+  onStartArena: () => void;
+  onLeaveArena: () => void;
 }
 
 export const NpcModal: React.FC<NpcModalProps> = ({
@@ -28,12 +30,14 @@ export const NpcModal: React.FC<NpcModalProps> = ({
   onFullHeal,
   onBuyMedkit,
   onBuyGrenade,
+  onStartArena,
+  onLeaveArena,
 }) => {
   const npc = NPCS.find((n) => n.id === npcId) ?? NPCS[0];
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 safe-modal sm:p-4 backdrop-blur-sm">
-      <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
+      <div className="max-h-[92%] w-full max-w-2xl overflow-y-auto border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
         {/* Header with Pixel Portrait */}
         <div className="flex items-center justify-between border-b border-slate-800 p-4">
           <div className="flex items-center gap-4">
@@ -112,6 +116,20 @@ export const NpcModal: React.FC<NpcModalProps> = ({
                 >
                   <Shield className="h-4 w-4" />
                   Xem Trang Bị &amp; Nâng Cấp (C)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    if (hud.arena.active) onLeaveArena();
+                    else onStartArena();
+                  }}
+                  className="flex items-center gap-2 whitespace-nowrap border border-orange-500/70 bg-orange-950/60 px-4 py-2 text-xs font-bold text-orange-200 hover:bg-orange-900/70 cursor-pointer"
+                >
+                  <Swords className="h-4 w-4" />
+                  {hud.arena.active
+                    ? `Rời Đấu Trường (Đợt ${hud.arena.wave})`
+                    : `Đấu Trường Sinh Tồn (Kỷ lục: Đợt ${hud.arena.bestWave})`}
                 </button>
               </div>
             </div>

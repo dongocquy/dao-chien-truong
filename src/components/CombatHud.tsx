@@ -5,13 +5,17 @@ import {
   Map as MapIcon,
   Pause,
   Shield,
+  Sparkles,
+  Swords,
   Volume2,
   VolumeX,
   Wind,
   Wrench,
+  Zap,
 } from 'lucide-react';
-import { BIOME_LABELS, WEAPON_ORDER, WEAPONS } from '../game/data';
+import { BIOME_LABELS, getDifficultyTier, WEAPON_ORDER, WEAPONS } from '../game/data';
 import { HudSnapshot, ToastMessage, WeaponId } from '../game/types';
+import { computeLogicalViewport, LANDSCAPE_STAGE_RESIZE_EVENT } from '../game/viewport';
 import { EarthWorld, TileType } from '../game/worldMap';
 import { MobileJoystick } from './MobileJoystick';
 
@@ -24,6 +28,10 @@ interface CombatHudProps {
   onPause: () => void;
   onOpenCharacter: () => void;
   onOpenWorldMap: () => void;
+  onOpenDifficulty: () => void;
+  onOpenPerkDraft: () => void;
+  onTriggerOverdrive: () => void;
+  onLeaveArena: () => void;
   onSelectWeapon: (id: WeaponId) => void;
   onUseMedkit: () => void;
   onThrowGrenade: () => void;
@@ -70,39 +78,28 @@ function tileRadarColor(tile: TileType): string {
 
 function useViewportLayout() {
   const [layout, setLayout] = useState(() => {
-    if (typeof window === 'undefined') {
-      return { isTouchOrCompact: false, isNarrowPortrait: false };
-    }
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    const coarse =
-      window.matchMedia('(pointer: coarse)').matches ||
-      'ontouchstart' in window ||
-      navigator.maxTouchPoints > 0;
+    const vp = computeLogicalViewport();
     return {
-      isTouchOrCompact: coarse || w < 960 || h <= 540,
-      isNarrowPortrait: w < 520,
+      isTouchOrCompact: vp.isCoarsePointer || vp.forcedLandscape || vp.width < 960 || vp.height <= 540,
+      isNarrowPortrait: !vp.forcedLandscape && vp.width < 520,
     };
   });
 
   useEffect(() => {
     const update = () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      const coarse =
-        window.matchMedia('(pointer: coarse)').matches ||
-        'ontouchstart' in window ||
-        navigator.maxTouchPoints > 0;
+      const vp = computeLogicalViewport();
       setLayout({
-        isTouchOrCompact: coarse || w < 960 || h <= 540,
-        isNarrowPortrait: w < 520,
+        isTouchOrCompact: vp.isCoarsePointer || vp.forcedLandscape || vp.width < 960 || vp.height <= 540,
+        isNarrowPortrait: !vp.forcedLandscape && vp.width < 520,
       });
     };
     window.addEventListener('resize', update);
     window.addEventListener('orientationchange', update);
+    window.addEventListener(LANDSCAPE_STAGE_RESIZE_EVENT, update);
     return () => {
       window.removeEventListener('resize', update);
       window.removeEventListener('orientationchange', update);
+      window.removeEventListener(LANDSCAPE_STAGE_RESIZE_EVENT, update);
     };
   }, []);
 
@@ -118,6 +115,10 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   onPause,
   onOpenCharacter,
   onOpenWorldMap,
+  onOpenDifficulty,
+  onOpenPerkDraft,
+  onTriggerOverdrive,
+  onLeaveArena,
   onSelectWeapon,
   onUseMedkit,
   onThrowGrenade,
@@ -173,6 +174,11 @@ export const CombatHud: React.FC<CombatHudProps> = ({
       } else if (ent.kind === 'elite') {
         ctx.fillStyle = '#FBBF24';
         ctx.fillRect(ex - 2.5, ey - 2.5, 5, 5);
+      } else if (ent.kind === 'event') {
+        ctx.fillStyle = '#0F1419';
+        ctx.fillRect(ex - 4, ey - 4, 8, 8);
+        ctx.fillStyle = '#FBBF24';
+        ctx.fillRect(ex - 3, ey - 3, 6, 6);
       } else if (ent.kind === 'loot') {
         ctx.fillStyle = '#C084FC';
         ctx.fillRect(ex - 2, ey - 2, 4, 4);
@@ -189,15 +195,82 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   }, [world, hud.playerTileX, hud.playerTileY, hud.minimapEntities]);
 
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
+  const shieldPct =
+    hud.maxShieldHp > 0 ? Math.max(0, Math.min(100, (hud.shieldHp / hud.maxShieldHp) * 100)) : 0;
   const stamPct = Math.max(0, Math.min(100, (hud.stamina / Math.max(1, hud.maxStamina)) * 100));
   const xpPct =
     hud.level >= hud.maxLevel
       ? 100
       : Math.max(0, Math.min(100, (hud.xp / Math.max(1, hud.xpToNext)) * 100));
+  const overdrivePct =
+    hud.overdriveActiveTimer > 0
+      ? Math.max(0, Math.min(100, (hud.overdriveActiveTimer / 8) * 100))
+      : Math.max(0, Math.min(100, hud.overdriveCharge));
+  const overdriveReady = hud.overdriveCharge >= 100 && hud.overdriveActiveTimer <= 0;
+  const workshopBadgeCount = hud.skillPoints + hud.claimableAchievements.length;
   const biomeMeta = BIOME_LABELS[hud.biome];
+  const diffTier = getDifficultyTier(hud.difficulty);
 
   const centerAlerts = (
     <div className="flex w-full max-w-[340px] flex-col items-center gap-1">
+      {hud.arena.active && (
+        <div className="pointer-events-auto flex w-full items-center justify-between gap-2 border border-amber-500/75 bg-[#0F1419]/90 px-2.5 py-1 shadow-lg backdrop-blur-xs">
+          <div className="flex items-center gap-1.5 min-w-0 text-[11px]">
+            <Swords className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span className="truncate font-display font-extrabold text-amber-300 uppercase">
+              Đợt {hud.arena.wave}
+            </span>
+            <span className="shrink-0 font-mono text-[10px] text-slate-300 tabular-nums">
+              {hud.arena.nextWaveCountdown > 0.2
+                ? `Đợt mới: ${Math.ceil(hud.arena.nextWaveCountdown)}s`
+                : `Còn ${hud.arena.enemiesRemaining} quái`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onLeaveArena}
+            className="shrink-0 whitespace-nowrap border border-red-500/60 bg-red-950/70 px-1.5 py-0.5 text-[10px] font-bold text-red-200 hover:bg-red-900 cursor-pointer"
+          >
+            Rời
+          </button>
+        </div>
+      )}
+
+      {hud.worldEvent && !hud.arena.active && (
+        <div className="w-full border border-amber-500/70 bg-[#0F1419]/88 px-2.5 py-1 shadow-lg backdrop-blur-xs">
+          <div className="flex items-center justify-between gap-2 text-[10px]">
+            <span className="truncate font-bold text-amber-300">
+              {hud.worldEvent.label}
+            </span>
+            <span className="shrink-0 font-mono text-slate-300 tabular-nums">
+              {hud.worldEvent.distanceMeters}m
+              {hud.worldEvent.kind === 'airdrop'
+                ? ` · ${hud.worldEvent.progressPct}%`
+                : ` · HP ${hud.worldEvent.progressPct}%`}
+            </span>
+          </div>
+          <div className="mt-1 h-1 w-full overflow-hidden bg-slate-900">
+            <div
+              className={`h-full transition-all duration-150 ${
+                hud.worldEvent.kind === 'airdrop' ? 'bg-emerald-400' : 'bg-amber-400'
+              }`}
+              style={{ width: `${Math.max(2, hud.worldEvent.progressPct)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {hud.pendingPerkDrafts > 0 && (
+        <button
+          type="button"
+          onClick={onOpenPerkDraft}
+          className="pointer-events-auto flex items-center gap-1.5 border border-amber-400 bg-amber-500/20 px-3 py-1 text-[11px] font-extrabold text-amber-200 shadow-lg hover:bg-amber-500/35 active:scale-95 cursor-pointer"
+        >
+          <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+          <span>Chọn Thẻ Kỹ Năng (+{hud.pendingPerkDrafts})</span>
+        </button>
+      )}
+
       {hud.activeBoss && (
         <div className="w-full border border-red-600/80 bg-[#0F1419]/88 px-2.5 py-1.5 shadow-xl">
           <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -261,6 +334,18 @@ export const CombatHud: React.FC<CombatHudProps> = ({
             <div className="flex items-center justify-between gap-1 font-mono text-[11px] font-bold tabular-nums">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-amber-400">LV.{hud.level}</span>
+                <button
+                  type="button"
+                  onClick={onOpenDifficulty}
+                  className="shrink-0 whitespace-nowrap border border-slate-700/80 bg-slate-900/90 px-1 py-0 font-mono text-[9px] font-extrabold leading-tight hover:border-amber-400 cursor-pointer"
+                  style={{
+                    color: diffTier.color,
+                    borderColor: hud.difficulty > 0 ? `${diffTier.color}88` : undefined,
+                  }}
+                  title={`Quản Trị Độ Khó (Admin): ${hud.difficulty}/100 · ${diffTier.label}`}
+                >
+                  ĐK.{hud.difficulty}
+                </button>
                 {!isNarrowPortrait && (
                   <>
                     <span className="text-slate-600">·</span>
@@ -280,16 +365,22 @@ export const CombatHud: React.FC<CombatHudProps> = ({
               </div>
             </div>
 
-            {/* Row 2: HP Bar with inline numeric HP (saves an entire row of height) */}
+            {/* Row 2: HP Bar + Shield Overlay */}
             <div className="relative mt-1.5 h-4 w-full overflow-hidden bg-slate-900/95 ring-1 ring-slate-700/90">
               <div
                 className="h-full bg-gradient-to-r from-red-700 via-red-500 to-rose-400 transition-all duration-150"
                 style={{ width: `${hpPct}%` }}
               />
+              {shieldPct > 0 && (
+                <div
+                  className="pointer-events-none absolute top-0 left-0 h-1 bg-sky-300/95 transition-all duration-150"
+                  style={{ width: `${shieldPct}%` }}
+                />
+              )}
               <div className="absolute inset-0 flex items-center justify-between px-1.5 font-mono text-[10px] font-bold text-white drop-shadow tabular-nums">
                 <span className="flex items-center gap-0.5">
                   <Heart className="h-2.5 w-2.5 fill-white text-white" />
-                  HP
+                  {hud.shieldHp > 0 ? `+${hud.shieldHp}` : 'HP'}
                 </span>
                 <span>
                   {hud.hp.toLocaleString()}/{hud.maxHp.toLocaleString()}
@@ -297,39 +388,71 @@ export const CombatHud: React.FC<CombatHudProps> = ({
               </div>
             </div>
 
-            {/* Row 3: Dual Hairline Bars (Stamina + XP) */}
-            <div className="mt-1 grid grid-cols-2 gap-1.5">
-              <div className="h-1 w-full overflow-hidden bg-slate-900">
+            {/* Row 3: Triple Hairline Bars (Stamina · XP · Overdrive) */}
+            <div className="mt-1 grid grid-cols-3 gap-1">
+              <div className="h-1 w-full overflow-hidden bg-slate-900" title="Thể lực (Space)">
                 <div
                   className="h-full bg-sky-400 transition-all duration-100"
                   style={{ width: `${stamPct}%` }}
                 />
               </div>
-              <div className="h-1 w-full overflow-hidden bg-slate-900">
+              <div className="h-1 w-full overflow-hidden bg-slate-900" title="Kinh nghiệm">
                 <div
                   className="h-full bg-amber-400 transition-all duration-150"
                   style={{ width: `${xpPct}%` }}
                 />
               </div>
+              <div className="h-1 w-full overflow-hidden bg-slate-900" title={`Không Kích Quá Tải (${hud.overdriveCharge}%)`}>
+                <div
+                  className={`h-full transition-all duration-150 ${
+                    hud.overdriveActiveTimer > 0
+                      ? 'bg-amber-300'
+                      : overdriveReady
+                      ? 'bg-orange-400'
+                      : 'bg-orange-600/85'
+                  }`}
+                  style={{ width: `${overdrivePct}%` }}
+                />
+              </div>
             </div>
 
-            {/* Row 4: Companions + Auto-Fire Toggle + Skill Points */}
+            {/* Row 4: Companions + Combo/Overdrive + Auto Toggle */}
             <div className="mt-1.5 flex items-center justify-between gap-1 text-[10px]">
               <div className="min-w-0 truncate font-mono tabular-nums text-slate-300">
-                <span className="text-sky-300">D.{hud.droneLevel}</span>
-                <span className="mx-1 text-slate-600">·</span>
-                <span className="text-amber-300">K9.{hud.dogLevel}</span>
-                {hud.companions.droneLooting ? (
-                  <span className="ml-1.5 font-sans font-bold text-emerald-400">Nhặt đồ</span>
-                ) : hud.skillPoints > 0 ? (
+                {hud.overdriveActiveTimer > 0 ? (
+                  <span className="font-sans font-extrabold text-amber-300">
+                    QUÁ TẢI {hud.overdriveActiveTimer.toFixed(0)}s
+                  </span>
+                ) : overdriveReady ? (
                   <button
                     type="button"
-                    onClick={onOpenCharacter}
-                    className="ml-1.5 font-bold text-amber-300 underline cursor-pointer"
+                    onClick={onTriggerOverdrive}
+                    className="inline-flex items-center gap-0.5 bg-amber-400 px-1.5 py-0.5 font-sans text-[9px] font-black text-slate-950 uppercase cursor-pointer"
+                    title="Kích hoạt Không Kích Chiến Thuật (X)"
                   >
-                    +{hud.skillPoints}Đ
+                    <Zap className="h-2.5 w-2.5" />
+                    Không Kích [X]
                   </button>
-                ) : null}
+                ) : (
+                  <>
+                    <span className="text-sky-300">D.{hud.droneLevel}</span>
+                    <span className="mx-1 text-slate-600">·</span>
+                    <span className="text-amber-300">K9.{hud.dogLevel}</span>
+                    {hud.comboCount >= 3 ? (
+                      <span className="ml-1.5 font-bold text-orange-300">x{hud.comboCount}</span>
+                    ) : hud.companions.droneLooting ? (
+                      <span className="ml-1.5 font-sans font-bold text-emerald-400">Nhặt</span>
+                    ) : hud.skillPoints > 0 ? (
+                      <button
+                        type="button"
+                        onClick={onOpenCharacter}
+                        className="ml-1.5 font-bold text-amber-300 underline cursor-pointer"
+                      >
+                        +{hud.skillPoints}Đ
+                      </button>
+                    ) : null}
+                  </>
+                )}
               </div>
 
               <button
@@ -340,8 +463,9 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                     ? 'border-emerald-500/60 bg-emerald-950/70 text-emerald-300'
                     : 'border-slate-700 bg-slate-900 text-slate-400'
                 }`}
+                title="Bật/tắt chế độ Auto: tự bắn, tự ném lựu & tự Không Kích (V)"
               >
-                Bắn: {hud.autoFireEnabled ? 'BẬT' : 'TẮT'}
+                Auto: {hud.autoFireEnabled ? 'BẬT' : 'TẮT'}
               </button>
             </div>
           </div>
@@ -361,13 +485,13 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 className={`relative flex items-center justify-center border border-amber-500/60 bg-[#0F1419]/85 text-amber-300 hover:bg-amber-950/70 active:scale-95 cursor-pointer ${
                   isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
                 }`}
-                title="Xưởng Trang Bị & Nâng Cấp (C)"
+                title="Xưởng Trang Bị, Nâng Cấp & Chiến Công (C)"
                 aria-label="Xưởng Trang Bị"
               >
                 <Wrench className="h-4 w-4" />
-                {hud.skillPoints > 0 && (
+                {workshopBadgeCount > 0 && (
                   <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center bg-amber-400 px-0.5 font-mono text-[8px] font-black text-slate-950">
-                    {hud.skillPoints}
+                    {workshopBadgeCount}
                   </span>
                 )}
               </button>
@@ -469,6 +593,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   {WEAPON_ORDER.map((wId) => {
                     const def = WEAPONS[wId];
                     const unlocked = hud.unlockedWeapons.includes(wId);
+                    const evolved = hud.evolvedWeapons.includes(wId);
                     const active = hud.activeWeapon === wId;
                     const lv = hud.weaponLevels[wId] ?? 1;
                     return (
@@ -489,7 +614,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                           className="font-display text-sm font-extrabold leading-none"
                           style={{ color: unlocked ? def.color : '#475569' }}
                         >
-                          {def.code}
+                          {def.code}{evolved ? '★' : ''}
                         </span>
                         <span className="mt-0.5 font-mono text-[8px] text-slate-400 tabular-nums">
                           {unlocked ? `${lv}` : '—'}
@@ -513,6 +638,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   {WEAPON_ORDER.map((wId) => {
                     const def = WEAPONS[wId];
                     const unlocked = hud.unlockedWeapons.includes(wId);
+                    const evolved = hud.evolvedWeapons.includes(wId);
                     const active = hud.activeWeapon === wId;
                     const lv = hud.weaponLevels[wId] ?? 1;
                     return (
@@ -533,7 +659,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                           className="font-display text-sm font-extrabold leading-none"
                           style={{ color: unlocked ? def.color : '#475569' }}
                         >
-                          {def.code}
+                          {def.code}{evolved ? '★' : ''}
                         </span>
                         <span className="mt-0.5 font-mono text-[8px] text-slate-400 tabular-nums">
                           {unlocked ? `${lv}` : '—'}
@@ -544,8 +670,20 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 </div>
               )}
 
-              {/* Right Thumb: Tactile Circular Action Buttons (Dodge · Grenade · Heal) */}
+              {/* Right Thumb: Tactile Circular Action Buttons (ULT · Dodge · Grenade · Heal) */}
               <div className="pointer-events-auto flex items-end gap-1.5">
+                {overdriveReady && (
+                  <button
+                    type="button"
+                    onClick={onTriggerOverdrive}
+                    className="flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-amber-400 bg-amber-500/25 text-amber-200 shadow-lg active:scale-95"
+                    aria-label="Không Kích"
+                  >
+                    <Zap className="h-4 w-4 text-amber-300" />
+                    <span className="text-[8px] font-black uppercase">ULT</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={onDodgeRoll}
@@ -561,11 +699,29 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   type="button"
                   onClick={onThrowGrenade}
                   disabled={hud.grenades <= 0 || hud.grenadeCooldown > 0}
-                  className="flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-orange-500/80 bg-[#0F1419]/80 text-orange-300 shadow-lg active:scale-95 disabled:opacity-40"
+                  className="relative flex h-11 w-11 flex-col items-center justify-center overflow-hidden rounded-full border-2 border-orange-500/80 bg-[#0F1419]/80 text-orange-300 shadow-lg active:scale-95 disabled:opacity-40"
                   aria-label="Ném Lựu Đạn"
                 >
-                  <Flame className="h-4 w-4" />
-                  <span className="font-mono text-[9px] font-bold tabular-nums">{hud.grenades}</span>
+                  {hud.autoFireEnabled && (
+                    <div
+                      className="pointer-events-none absolute right-0 bottom-0 left-0 bg-orange-500/25 transition-all duration-100"
+                      style={{
+                        height: `${Math.max(
+                          0,
+                          Math.min(
+                            100,
+                            ((hud.autoGrenadeInterval - hud.autoGrenadeCooldown) /
+                              Math.max(0.1, hud.autoGrenadeInterval)) *
+                              100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  )}
+                  <Flame className="relative z-10 h-4 w-4" />
+                  <span className="relative z-10 font-mono text-[9px] font-bold tabular-nums">
+                    {hud.grenades}
+                  </span>
                 </button>
 
                 <button
@@ -588,6 +744,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
               {WEAPON_ORDER.map((wId, idx) => {
                 const def = WEAPONS[wId];
                 const unlocked = hud.unlockedWeapons.includes(wId);
+                const evolved = hud.evolvedWeapons.includes(wId);
                 const active = hud.activeWeapon === wId;
                 const lv = hud.weaponLevels[wId] ?? 1;
                 return (
@@ -603,7 +760,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                         ? 'border-slate-700 bg-slate-900/90 text-slate-300 hover:border-slate-500 cursor-pointer'
                         : 'border-slate-800 bg-slate-950/70 text-slate-600 cursor-not-allowed'
                     }`}
-                    title={unlocked ? `${def.name} (Lv.${lv}/100)` : `Mở khoá ${def.name} trong Xưởng (C)`}
+                    title={unlocked ? `${def.name}${evolved ? ' ★ (Tiến Hoá)' : ''} (Lv.${lv}/100)` : `Mở khoá ${def.name} trong Xưởng (C)`}
                   >
                     <span className="absolute top-0.5 left-1 font-mono text-[8px] text-slate-500">
                       {idx + 1}
@@ -612,7 +769,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                       className="font-display text-base font-extrabold leading-none"
                       style={{ color: unlocked ? def.color : '#475569' }}
                     >
-                      {def.code}
+                      {def.code}{evolved ? '★' : ''}
                     </span>
                     <span className="mt-0.5 font-mono text-[8px] text-slate-400 tabular-nums">
                       {unlocked ? `Lv.${lv}` : 'Khoá'}
@@ -627,16 +784,42 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 type="button"
                 onClick={onThrowGrenade}
                 disabled={hud.grenades <= 0 || hud.grenadeCooldown > 0}
-                className="flex h-11 min-w-[60px] flex-col items-center justify-center border border-slate-700 bg-slate-900/90 px-2 text-slate-200 hover:border-orange-400 disabled:opacity-45 cursor-pointer"
-                title="Ném Lựu Đạn (Q)"
+                className="relative flex h-11 min-w-[66px] flex-col items-center justify-center overflow-hidden border border-slate-700 bg-slate-900/90 px-2 text-slate-200 hover:border-orange-400 disabled:opacity-45 cursor-pointer"
+                title={
+                  hud.autoFireEnabled
+                    ? `Ném Lựu Đạn tay (Q) · Auto ném mỗi ${hud.autoGrenadeInterval.toFixed(1)}s`
+                    : 'Ném Lựu Đạn (Q)'
+                }
               >
+                {hud.autoFireEnabled && (
+                  <div
+                    className="pointer-events-none absolute right-0 bottom-0 left-0 h-0.5 bg-orange-400/90 transition-all duration-100"
+                    style={{
+                      width: `${Math.max(
+                        0,
+                        Math.min(
+                          100,
+                          ((hud.autoGrenadeInterval - hud.autoGrenadeCooldown) /
+                            Math.max(0.1, hud.autoGrenadeInterval)) *
+                            100
+                        )
+                      )}%`,
+                    }}
+                  />
+                )}
                 <div className="flex items-center gap-1 text-orange-400">
                   <Flame className="h-3.5 w-3.5" />
                   <span className="font-mono text-[11px] font-bold tabular-nums">
                     {hud.grenades}/{hud.maxGrenades}
                   </span>
                 </div>
-                <span className="text-[9px] text-slate-400">Lựu (Q)</span>
+                <span className="font-mono text-[8px] text-slate-400 tabular-nums">
+                  {hud.autoFireEnabled
+                    ? hud.autoGrenadeCooldown <= 0.1
+                      ? 'Auto: Sẵn'
+                      : `Auto ${Math.ceil(hud.autoGrenadeCooldown)}s`
+                    : 'Lựu (Q)'}
+                </span>
               </button>
 
               <button

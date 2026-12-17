@@ -1,6 +1,13 @@
 @import "tailwindcss";
 
-@custom-variant short-landscape (@media (max-height: 520px));
+@custom-variant short-landscape {
+  @media (max-height: 520px) {
+    @slot;
+  }
+  [data-forced-landscape="true"] & {
+    @slot;
+  }
+}
 
 @theme {
   --font-display: "Barlow Condensed", sans-serif;
@@ -54,6 +61,36 @@
 .safe-x {
   padding-left: max(0.75rem, env(safe-area-inset-left));
   padding-right: max(0.75rem, env(safe-area-inset-right));
+}
+
+/* When rotated 90° CW on portrait phones: physical top (notch) -> local left, physical bottom (home bar) -> local right */
+[data-forced-landscape="true"] .safe-hud {
+  padding-top: max(0.5rem, env(safe-area-inset-right));
+  padding-bottom: max(0.65rem, env(safe-area-inset-left));
+  padding-left: max(0.75rem, env(safe-area-inset-top));
+  padding-right: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+[data-forced-landscape="true"] .safe-modal {
+  padding-top: max(0.45rem, env(safe-area-inset-right));
+  padding-bottom: max(0.45rem, env(safe-area-inset-left));
+  padding-left: max(0.75rem, env(safe-area-inset-top));
+  padding-right: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+[data-forced-landscape="true"] .safe-top {
+  padding-top: max(0.45rem, env(safe-area-inset-right));
+  padding-left: max(0.75rem, env(safe-area-inset-top));
+  padding-right: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+[data-forced-landscape="true"] .safe-bottom {
+  padding-bottom: max(0.65rem, env(safe-area-inset-left));
+}
+
+[data-forced-landscape="true"] .safe-x {
+  padding-left: max(0.75rem, env(safe-area-inset-top));
+  padding-right: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 .pixelated {

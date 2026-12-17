@@ -1,8 +1,15 @@
 import {
+  ACHIEVEMENTS,
   ASSETS,
   BIOME_LABELS,
+  biomeToGearSet,
+  clampDifficulty,
   companionDamageAtLevel,
+  computeAchievementBonuses,
+  computeActiveSetCounts,
+  computeCompanionTier,
   computeDamageReduction,
+  computeDifficultyModifiers,
   computeEffectiveGearStats,
   computeMaxGrenades,
   computeMaxMedkits,
@@ -16,22 +23,31 @@ import {
   GEAR_SLOTS,
   generateGearDrop,
   GRENADE_COST,
+  loadStoredDifficulty,
   MAX_LEVEL,
   MAX_POUCH_LEVEL,
   MEDKIT_COST,
   NPCS,
+  PERK_ORDER,
+  PERKS,
+  persistDifficulty,
   persistSavedGame,
   pouchUpgradeCost,
   RARITY_CONFIG,
   TILE_SIZE,
   upgradeCostForLevel,
+  WEAPON_EVOLUTIONS,
+  WEAPON_ORDER,
   weaponDamageAtLevel,
   weaponFireIntervalAtLevel,
   WEAPONS,
   WORLD_RADIUS_TILES,
   xpRequiredForLevel,
 } from './data';
+import { clientToLocal, LANDSCAPE_STAGE_RESIZE_EVENT } from './viewport';
 import {
+  drawAirDrop25D,
+  drawArenaBoundary,
   drawCommando25D,
   drawCompanionDrone25D,
   drawCrosshair,
@@ -41,8 +57,10 @@ import {
   drawGrenade25D,
   drawGroundTile,
   drawLandmark25D,
+  drawLightningArcs,
   drawMoveTargetMarker,
   drawNpc25D,
+  drawOffscreenEventPointer,
   drawParticles,
   drawPickup25D,
   drawProjectile25D,
@@ -50,10 +68,12 @@ import {
   drawRobotDog25D,
   drawTargetLockReticle,
   drawTelegraph,
+  RenderAirDrop,
   RenderCompanionDrone,
   RenderDamageText,
   RenderEnemy,
   RenderGrenade,
+  RenderLightningArc,
   RenderParticle,
   RenderPickup,
   RenderPlayer,
@@ -63,6 +83,7 @@ import {
 } from './renderer25d';
 import { soundEngine } from './sound';
 import {
+  AchievementId,
   ActiveBossHud,
   BiomeId,
   EnemyKind,
@@ -70,10 +91,13 @@ import {
   GearSlot,
   HudSnapshot,
   MinimapEntity,
+  PerkDraftChoice,
+  PerkId,
   PlayerAttributes,
   SavedGameState,
   ToastMessage,
   WeaponId,
+  WorldEventHud,
 } from './types';
 import { blocksBulletsTile, EarthWorld, isSolidTile, TileType, WorldProp } from './worldMap';
 
@@ -93,6 +117,8 @@ interface LiveEnemy extends RenderEnemy {
   bossName?: string;
   bossTitle?: string;
   portrait?: string;
+  isConvoy?: boolean;
+  isArena?: boolean;
 }
 
 interface LiveProjectile extends RenderProjectile {
@@ -102,6 +128,10 @@ interface LiveProjectile extends RenderProjectile {
   pierce: boolean;
   hitIds: Set<string>;
   attackerLevel: number;
+  bouncesLeft?: number;
+  explosiveRadius?: number;
+  cryoLevel?: number;
+  lightningChance?: number;
 }
 
 interface LiveGrenade extends RenderGrenade {
@@ -112,6 +142,7 @@ interface LiveGrenade extends RenderGrenade {
   elapsed: number;
   duration: number;
   damage: number;
+  isSubCluster?: boolean;
 }
 
 interface LiveTelegraph extends RenderTelegraph {
@@ -119,6 +150,7 @@ interface LiveTelegraph extends RenderTelegraph {
   duration: number;
   damage: number;
   attackerLevel: number;
+  fromPlayer?: boolean;
 }
 
 interface LivePickup extends RenderPickup {
@@ -143,11 +175,25 @@ interface LiveDamageText extends RenderDamageText {
   maxLife: number;
 }
 
+interface LiveLightningArc extends RenderLightningArc {
+  life: number;
+  maxLife: number;
+}
+
+interface LiveAirDrop extends RenderAirDrop {
+  timeLeft: number;
+  ambushTimer: number;
+  zoneLevel: number;
+  biome: BiomeId;
+}
+
 interface LiveCompanionDrone extends RenderCompanionDrone {
   fireCooldown: number;
   orbitAngle: number;
   lockedEnemyId: string | null;
   lootingPickupId: string | null;
+  orbitalCooldown: number;
+  shieldCooldown: number;
 }
 
 interface LiveRobotDog extends RenderRobotDog {
@@ -155,6 +201,8 @@ interface LiveRobotDog extends RenderRobotDog {
   vy: number;
   fireCooldown: number;
   lockedEnemyId: string | null;
+  pounceCooldown: number;
+  howlCooldown: number;
 }
 
 interface ClickMoveTarget {
@@ -170,6 +218,7 @@ export interface EngineCallbacks {
   onOpenNpc: (npcId: string) => void;
   onOpenCharacter: () => void;
   onOpenWorldMap: () => void;
+  onOpenPerkDraft: () => void;
   onPauseToggle: () => void;
   onGameOver: () => void;
   onVictory: () => void;
@@ -255,6 +304,7 @@ export class GameEngine {
 
   private fireCooldown = 0;
   private grenadeCooldown = 0;
+  private autoGrenadeTimer = 1.8;
 
   // Companions
   private drone: LiveCompanionDrone;
@@ -268,6 +318,40 @@ export class GameEngine {
   private maxDistanceTiles = 0;
   private playTimeSec = 0;
 
+  // Extended RPG systems: Perks, Evolutions, Gear Sets, Shield, Overdrive, World Events, Achievements, Endless Arena
+  private perks: Partial<Record<PerkId, number>> = {};
+  private evolvedWeapons = new Set<WeaponId>();
+  private claimedAchievements = new Set<AchievementId>();
+  private pendingPerkDrafts = 0;
+  private perkDraftChoices: PerkDraftChoice[] | null = null;
+  private bestArenaWave = 0;
+  private difficulty = 0;
+
+  private shieldHp = 0;
+  private maxShieldHp = 0;
+  private shieldRegenDelay = 0;
+  private jungleRegenTimer = 0;
+  private volcanicBurnTimer = 0;
+
+  private overdriveCharge = 0;
+  private overdriveActiveTimer = 0;
+  private comboCount = 0;
+  private comboTimer = 0;
+  private magnetSweepTimer = 0;
+
+  private activeAirDrop: LiveAirDrop | null = null;
+  private activeConvoyEnemyId: string | null = null;
+  private worldEventSpawnTimer = 42;
+  private worldEventToggle = 0;
+
+  private arenaActive = false;
+  private arenaWave = 0;
+  private arenaNextWaveTimer = 0;
+  private arenaCenterX = 0;
+  private arenaCenterY = 22 * TILE_SIZE;
+  private arenaRadius = 460;
+  private preArenaPos = { x: 0, y: 32 };
+
   // World dynamic entities
   private enemies: LiveEnemy[] = [];
   private projectiles: LiveProjectile[] = [];
@@ -276,6 +360,7 @@ export class GameEngine {
   private pickups: LivePickup[] = [];
   private particles: LiveParticle[] = [];
   private damageTexts: LiveDamageText[] = [];
+  private lightningArcs: LiveLightningArc[] = [];
 
   private currentBiome: BiomeId = 'BASE';
   private currentZoneLevel = 1;
@@ -357,6 +442,8 @@ export class GameEngine {
       orbitAngle: 0,
       lockedEnemyId: null,
       lootingPickupId: null,
+      orbitalCooldown: 4.5,
+      shieldCooldown: 6.0,
     };
 
     this.robotDog = {
@@ -374,6 +461,8 @@ export class GameEngine {
       vy: 0,
       fireCooldown: 0.25,
       lockedEnemyId: null,
+      pounceCooldown: 3.5,
+      howlCooldown: 6.5,
     };
 
     this.loadFromSave(save);
@@ -425,6 +514,13 @@ export class GameEngine {
     this.maxDistanceTiles = save.maxDistanceTiles ?? 0;
     this.playTimeSec = save.playTimeSec ?? 0;
 
+    this.perks = { ...(save.perks ?? {}) };
+    this.evolvedWeapons = new Set(save.evolvedWeapons ?? []);
+    this.claimedAchievements = new Set(save.claimedAchievements ?? []);
+    this.bestArenaWave = save.bestArenaWave ?? 0;
+    this.pendingPerkDrafts = save.pendingPerkDrafts ?? 0;
+    this.difficulty = clampDifficulty(save.difficulty ?? loadStoredDifficulty());
+
     this.drone.level = this.droneLevel;
     this.robotDog.level = this.dogLevel;
 
@@ -438,8 +534,8 @@ export class GameEngine {
     return {
       version: 2,
       savedAt: Date.now(),
-      playerX: Math.round(this.player.x),
-      playerY: Math.round(this.player.y),
+      playerX: Math.round(this.arenaActive ? this.preArenaPos.x : this.player.x),
+      playerY: Math.round(this.arenaActive ? this.preArenaPos.y : this.player.y),
       hp: Math.round(this.hp),
       level: this.level,
       xp: Math.round(this.xp),
@@ -467,7 +563,46 @@ export class GameEngine {
       totalLootCollected: this.totalLootCollected,
       maxDistanceTiles: Math.round(this.maxDistanceTiles),
       playTimeSec: Math.round(this.playTimeSec),
+      perks: { ...this.perks },
+      evolvedWeapons: Array.from(this.evolvedWeapons),
+      claimedAchievements: Array.from(this.claimedAchievements),
+      bestArenaWave: this.bestArenaWave,
+      pendingPerkDrafts: this.pendingPerkDrafts,
+      difficulty: this.difficulty,
     };
+  }
+
+  public getDifficulty(): number {
+    return this.difficulty;
+  }
+
+  public setDifficulty(nextLevel: number): void {
+    const clamped = clampDifficulty(nextLevel);
+    if (clamped === this.difficulty) return;
+    const prevDm = computeDifficultyModifiers(this.difficulty);
+    const nextDm = computeDifficultyModifiers(clamped);
+    this.difficulty = clamped;
+    persistDifficulty(clamped);
+
+    // Rescale all currently active enemies live while preserving their current HP%
+    const hpScale = nextDm.monsterHpMult / Math.max(0.01, prevDm.monsterHpMult);
+    const dmgScale = nextDm.monsterDamageMult / Math.max(0.01, prevDm.monsterDamageMult);
+    const spdScale = nextDm.monsterSpeedMult / Math.max(0.01, prevDm.monsterSpeedMult);
+    for (const e of this.enemies) {
+      const hpRatio = e.hp / Math.max(1, e.maxHp);
+      e.maxHp = Math.max(10, Math.round(e.maxHp * hpScale));
+      e.hp = Math.max(1, Math.round(e.maxHp * hpRatio));
+      e.damage = Math.max(1, Math.round(e.damage * dmgScale));
+      if (e.speed > 0) e.speed = e.speed * spdScale;
+    }
+
+    this.recomputeStats(false);
+    this.saveNow();
+    this.emitHud();
+    this.pushToast(
+      `Độ khó: ${clamped}/100 (Tăng mạnh nhân vật: ${nextDm.playerBoostPoints}/100 · Sức mạnh quái: ${nextDm.monsterPowerPoints}%)`,
+      clamped > 0 ? 'warning' : 'info'
+    );
   }
 
   public saveNow(): void {
@@ -524,6 +659,7 @@ export class GameEngine {
     this.canvas.addEventListener('touchcancel', this.boundTouchEnd);
     window.addEventListener('resize', this.boundResize);
     window.addEventListener('orientationchange', this.boundResize);
+    window.addEventListener(LANDSCAPE_STAGE_RESIZE_EVENT, this.boundResize);
   }
 
   private detachEvents(): void {
@@ -540,6 +676,7 @@ export class GameEngine {
     this.canvas.removeEventListener('touchcancel', this.boundTouchEnd);
     window.removeEventListener('resize', this.boundResize);
     window.removeEventListener('orientationchange', this.boundResize);
+    window.removeEventListener(LANDSCAPE_STAGE_RESIZE_EVENT, this.boundResize);
   }
 
   private resizeCanvas(): void {
@@ -594,6 +731,7 @@ export class GameEngine {
     if (code === 'KeyQ') this.throwGrenade();
     if (code === 'KeyE') this.triggerInteract();
     if (code === 'KeyV') this.toggleAutoFire();
+    if (code === 'KeyX') this.triggerOverdrive();
     if (code === 'Space' || code === 'ShiftLeft') {
       e.preventDefault();
       this.tryDodgeRoll();
@@ -621,9 +759,9 @@ export class GameEngine {
 
   private handleMouseMove(e: MouseEvent): void {
     this.isTouchInput = false;
-    const rect = this.canvas.getBoundingClientRect();
-    this.mouseScreenX = e.clientX - rect.left;
-    this.mouseScreenY = e.clientY - rect.top;
+    const pt = clientToLocal(this.canvas, e.clientX, e.clientY);
+    this.mouseScreenX = pt.x;
+    this.mouseScreenY = pt.y;
     this.pointerInside = true;
 
     if (this.mouseDown && !this.paused) {
@@ -638,9 +776,9 @@ export class GameEngine {
     this.isTouchInput = false;
     if (e.button === 0) {
       this.mouseDown = true;
-      const rect = this.canvas.getBoundingClientRect();
-      this.mouseScreenX = e.clientX - rect.left;
-      this.mouseScreenY = e.clientY - rect.top;
+      const pt = clientToLocal(this.canvas, e.clientX, e.clientY);
+      this.mouseScreenX = pt.x;
+      this.mouseScreenY = pt.y;
       this.pointerInside = true;
       const wx = this.mouseScreenX + this.camX;
       const wy = this.mouseScreenY + this.camY;
@@ -657,9 +795,9 @@ export class GameEngine {
     this.pointerInside = false;
     const touch = e.changedTouches[0];
     this.activeTouchId = touch.identifier;
-    const rect = this.canvas.getBoundingClientRect();
-    this.mouseScreenX = touch.clientX - rect.left;
-    this.mouseScreenY = touch.clientY - rect.top;
+    const pt = clientToLocal(this.canvas, touch.clientX, touch.clientY);
+    this.mouseScreenX = pt.x;
+    this.mouseScreenY = pt.y;
     const wx = this.mouseScreenX + this.camX;
     const wy = this.mouseScreenY + this.camY;
     this.setClickMoveTarget(wx, wy);
@@ -671,9 +809,9 @@ export class GameEngine {
     for (let i = 0; i < e.changedTouches.length; i++) {
       const touch = e.changedTouches[i];
       if (touch.identifier === this.activeTouchId) {
-        const rect = this.canvas.getBoundingClientRect();
-        this.mouseScreenX = touch.clientX - rect.left;
-        this.mouseScreenY = touch.clientY - rect.top;
+        const pt = clientToLocal(this.canvas, touch.clientX, touch.clientY);
+        this.mouseScreenX = pt.x;
+        this.mouseScreenY = pt.y;
         const wx = this.mouseScreenX + this.camX;
         const wy = this.mouseScreenY + this.camY;
         this.moveTarget = {
@@ -767,7 +905,9 @@ export class GameEngine {
     this.autoFireEnabled = !this.autoFireEnabled;
     soundEngine.playUiClick();
     this.pushToast(
-      this.autoFireEnabled ? 'Bật tự động nổ súng (ưu tiên gần chuột).' : 'Tắt tự động nổ súng.',
+      this.autoFireEnabled
+        ? `Bật chế độ Auto: tự bắn & tự ném lựu đạn mỗi ${this.getAutoGrenadeInterval().toFixed(1)}s.`
+        : 'Tắt chế độ Auto.',
       'info'
     );
     this.emitHud();
@@ -793,11 +933,59 @@ export class GameEngine {
     this.emitHud();
   }
 
+  private getAutoGrenadeInterval(): number {
+    return Math.max(3.6, Number((6.0 - (this.pouchLevel - 1) * 0.12).toFixed(2)));
+  }
+
+  private launchGrenadeAt(rawTx: number, rawTy: number, isSubCluster = false, customDamage?: number): void {
+    if (!isSubCluster) soundEngine.playGrenadeThrow();
+    const dx = rawTx - this.player.x;
+    const dy = rawTy - this.player.y;
+    const dist = Math.min(300, Math.hypot(dx, dy));
+    const ang = Math.atan2(dy, dx);
+    const tx = isSubCluster ? rawTx : this.player.x + Math.cos(ang) * dist;
+    const ty = isSubCluster ? rawTy : this.player.y + Math.sin(ang) * dist;
+
+    const dm = computeDifficultyModifiers(this.difficulty);
+    const sets = computeActiveSetCounts(this.gear);
+    const ach = computeAchievementBonuses(Array.from(this.claimedAchievements));
+    const volcanicMult = (sets.volcanic ?? 0) >= 2 ? 1 + 0.2 * dm.playerBonusRatio : 1;
+    const baseWeaponDmg = weaponDamageAtLevel(
+      this.activeWeapon,
+      this.weaponLevels[this.activeWeapon] ?? 1,
+      this.difficulty
+    );
+    const dmg =
+      customDamage ??
+      Math.round(
+        baseWeaponDmg *
+          5.2 *
+          (1 + this.attributes.firepower * 0.05 * dm.playerBonusRatio) *
+          volcanicMult *
+          (1 + (ach.damagePct * dm.playerBonusRatio) / 100)
+      );
+
+    this.liveGrenades.push({
+      startX: isSubCluster ? rawTx : this.player.x,
+      startY: isSubCluster ? rawTy : this.player.y,
+      x: isSubCluster ? rawTx : this.player.x,
+      y: isSubCluster ? rawTy : this.player.y,
+      targetX: tx,
+      targetY: ty,
+      z: isSubCluster ? 10 : 14,
+      radius: isSubCluster ? 68 : 96,
+      fuseRatio: 0,
+      elapsed: 0,
+      duration: isSubCluster ? 0.36 : 0.62,
+      damage: dmg,
+      isSubCluster,
+    });
+  }
+
   public throwGrenade(): void {
     if (this.grenades <= 0 || this.grenadeCooldown > 0) return;
     this.grenades -= 1;
     this.grenadeCooldown = 0.85;
-    soundEngine.playGrenadeThrow();
     let tx: number;
     let ty: number;
     if (this.isTouchInput) {
@@ -810,31 +998,288 @@ export class GameEngine {
         ty = this.player.y + Math.sin(this.player.aimAngle) * 185;
       }
     } else {
-      const dx = this.mouseWorldX - this.player.x;
-      const dy = this.mouseWorldY - this.player.y;
-      const dist = Math.min(280, Math.hypot(dx, dy));
-      const ang = Math.atan2(dy, dx);
-      tx = this.player.x + Math.cos(ang) * dist;
-      ty = this.player.y + Math.sin(ang) * dist;
+      tx = this.mouseWorldX;
+      ty = this.mouseWorldY;
     }
 
-    const baseWeaponDmg = weaponDamageAtLevel(this.activeWeapon, this.weaponLevels[this.activeWeapon] ?? 1);
-    const dmg = Math.round(baseWeaponDmg * 5.2 * (1 + this.attributes.firepower * 0.05));
+    this.launchGrenadeAt(tx, ty);
+    this.emitHud();
+  }
 
-    this.liveGrenades.push({
-      startX: this.player.x,
-      startY: this.player.y,
-      x: this.player.x,
-      y: this.player.y,
-      targetX: tx,
-      targetY: ty,
-      z: 14,
-      radius: 96,
-      fuseRatio: 0,
-      elapsed: 0,
-      duration: 0.62,
-      damage: dmg,
-    });
+  // --- PERK DRAFT & WEAPON EVOLUTIONS ---
+
+  public openPendingPerkDraft(): void {
+    if (this.pendingPerkDrafts <= 0) return;
+    if (!this.perkDraftChoices) {
+      this.perkDraftChoices = this.rollPerkDraftChoices();
+    }
+    if (this.perkDraftChoices.length === 0) {
+      this.pendingPerkDrafts = 0;
+      this.perkDraftChoices = null;
+      this.emitHud();
+      return;
+    }
+    this.emitHud();
+    this.callbacks.onOpenPerkDraft();
+  }
+
+  private queuePerkDraft(openImmediately = false): void {
+    this.pendingPerkDrafts += 1;
+    if (!this.perkDraftChoices) {
+      this.perkDraftChoices = this.rollPerkDraftChoices();
+    }
+    if (this.perkDraftChoices.length === 0) {
+      this.pendingPerkDrafts = 0;
+      this.perkDraftChoices = null;
+      return;
+    }
+    if (openImmediately) {
+      this.emitHud();
+      this.callbacks.onOpenPerkDraft();
+    } else {
+      this.pushToast('Có 3 thẻ kỹ năng mới sẵn sàng! Nhấn biểu tượng Thẻ Kỹ Năng để chọn.', 'quest');
+    }
+  }
+
+  private rollPerkDraftChoices(): PerkDraftChoice[] {
+    const choices: PerkDraftChoice[] = [];
+
+    // 1. Prioritize eligible Weapon Evolutions first!
+    for (const wId of WEAPON_ORDER) {
+      if (!this.unlockedWeapons.has(wId) || this.evolvedWeapons.has(wId)) continue;
+      const evo = WEAPON_EVOLUTIONS[wId];
+      const wLv = this.weaponLevels[wId] ?? 1;
+      const pLv = this.perks[evo.requiredPerk] ?? 0;
+      if (wLv >= evo.requiredWeaponLevel && pLv >= evo.requiredPerkLevel) {
+        choices.push({
+          kind: 'evolution',
+          weaponId: wId,
+          title: evo.evolvedName,
+          subtitle: `TIẾN HOÁ SIÊU VŨ KHÍ [${wId}★]`,
+          description: evo.description,
+          currentLevel: 0,
+          nextLevel: 1,
+          maxLevel: 1,
+          accentColor: evo.color,
+        });
+      }
+    }
+
+    // 2. Fill remaining slots up to 3 from available non-maxed perks
+    const pool = PERK_ORDER.filter((pid) => (this.perks[pid] ?? 0) < PERKS[pid].maxLevel);
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+
+    for (const pid of pool) {
+      if (choices.length >= 3) break;
+      const def = PERKS[pid];
+      const cur = this.perks[pid] ?? 0;
+      const next = cur + 1;
+      choices.push({
+        kind: 'perk',
+        perkId: pid,
+        title: def.name,
+        subtitle: def.synergyWeapon
+          ? `Nội tại · Kết hợp Tiến Hoá Súng [${def.synergyWeapon}]`
+          : 'Kỹ năng chiến thuật vĩnh viễn',
+        description: def.detailAtLevel(next),
+        currentLevel: cur,
+        nextLevel: next,
+        maxLevel: def.maxLevel,
+        accentColor: def.accentColor,
+      });
+    }
+
+    return choices.slice(0, 3);
+  }
+
+  public choosePerkDraft(index: number): boolean {
+    if (!this.perkDraftChoices || index < 0 || index >= this.perkDraftChoices.length) return false;
+    const chosen = this.perkDraftChoices[index];
+    if (chosen.kind === 'evolution' && chosen.weaponId) {
+      this.evolvedWeapons.add(chosen.weaponId);
+      soundEngine.playLevelUp();
+      this.spawnRingParticle(this.player.x, this.player.y, chosen.accentColor, 82);
+      this.pushToast(`TIẾN HOÁ THÀNH CÔNG: ${chosen.title}!`, 'quest');
+    } else if (chosen.kind === 'perk' && chosen.perkId) {
+      const cur = this.perks[chosen.perkId] ?? 0;
+      this.perks[chosen.perkId] = Math.min(PERKS[chosen.perkId].maxLevel, cur + 1);
+      soundEngine.playQuestComplete();
+      this.spawnRingParticle(this.player.x, this.player.y, chosen.accentColor, 54);
+      this.pushToast(`Nhận kỹ năng: ${chosen.title} (Cấp ${this.perks[chosen.perkId]})!`, 'reward');
+    }
+
+    this.pendingPerkDrafts = Math.max(0, this.pendingPerkDrafts - 1);
+    this.perkDraftChoices = this.pendingPerkDrafts > 0 ? this.rollPerkDraftChoices() : null;
+    if (this.perkDraftChoices && this.perkDraftChoices.length === 0) {
+      this.pendingPerkDrafts = 0;
+      this.perkDraftChoices = null;
+    }
+    this.recomputeStats(false);
+    this.saveNow();
+    this.emitHud();
+    return this.pendingPerkDrafts > 0;
+  }
+
+  // --- OVERDRIVE & TACTICAL AIRSTRIKE ---
+
+  public triggerOverdrive(): boolean {
+    if (this.overdriveCharge < 100) return false;
+    this.overdriveCharge = 0;
+    this.overdriveActiveTimer = 8.0;
+    soundEngine.playOverdrive();
+    this.triggerShake(10, 0.38);
+    this.spawnRingParticle(this.player.x, this.player.y, '#FBBF24', 120);
+    this.spawnDamageText(this.player.x, this.player.y - 48, 'QUÁ TẢI · KHÔNG KÍCH!', '#FDE047', true);
+    this.pushToast('KÍCH HOẠT KHÔNG KÍCH CHIẾN THUẬT & QUÁ TẢI 8 GIÂY!', 'reward');
+
+    const dm = computeDifficultyModifiers(this.difficulty);
+    const baseWeaponDmg = weaponDamageAtLevel(
+      this.activeWeapon,
+      this.weaponLevels[this.activeWeapon] ?? 1,
+      this.difficulty
+    );
+    const ach = computeAchievementBonuses(Array.from(this.claimedAchievements));
+    const strikeDmg = Math.round(
+      baseWeaponDmg *
+        9.5 *
+        (1 + this.attributes.firepower * 0.06 * dm.playerBonusRatio) *
+        (1 + (ach.damagePct * dm.playerBonusRatio) / 100)
+    );
+
+    // Drop 6 orbital missile strikes targeting nearby enemy clusters (or ring around player)
+    const nearby = this.enemies
+      .filter((e) => Math.hypot(e.x - this.player.x, e.y - this.player.y) < 560)
+      .sort((a, b) => b.maxHp - a.maxHp);
+
+    for (let k = 0; k < 6; k++) {
+      let sx: number;
+      let sy: number;
+      if (nearby.length > 0) {
+        const pick = nearby[k % nearby.length];
+        sx = pick.x + (Math.random() - 0.5) * 46;
+        sy = pick.y + (Math.random() - 0.5) * 46;
+      } else {
+        const ang = (k / 6) * Math.PI * 2;
+        sx = this.player.x + Math.cos(ang) * 160;
+        sy = this.player.y + Math.sin(ang) * 160;
+      }
+      this.telegraphs.push({
+        x: sx,
+        y: sy,
+        radius: 92,
+        progress: 0,
+        color: '#F59E0B',
+        elapsed: -k * 0.14,
+        duration: 0.55,
+        damage: strikeDmg,
+        attackerLevel: this.level,
+        fromPlayer: true,
+      });
+    }
+
+    this.emitHud();
+    return true;
+  }
+
+  // --- ACHIEVEMENTS ---
+
+  private getAchievementProgress(id: AchievementId): number {
+    switch (id) {
+      case 'kills_50':
+      case 'kills_300':
+        return this.totalKills;
+      case 'loot_100':
+        return this.totalLootCollected;
+      case 'landmarks_6':
+      case 'landmarks_all':
+        return this.discoveredLandmarks.size;
+      case 'level_50':
+      case 'level_100':
+        return this.level;
+      case 'rim_all':
+        return this.defeatedRimBosses.size;
+      case 'arena_wave_5':
+        return this.bestArenaWave;
+    }
+  }
+
+  private getClaimableAchievements(): AchievementId[] {
+    const out: AchievementId[] = [];
+    for (const a of ACHIEVEMENTS) {
+      if (this.claimedAchievements.has(a.id)) continue;
+      if (this.getAchievementProgress(a.id) >= a.target) {
+        out.push(a.id);
+      }
+    }
+    return out;
+  }
+
+  public claimAchievement(id: AchievementId): boolean {
+    if (this.claimedAchievements.has(id)) return false;
+    const def = ACHIEVEMENTS.find((a) => a.id === id);
+    if (!def) return false;
+    if (this.getAchievementProgress(id) < def.target) return false;
+
+    this.claimedAchievements.add(id);
+    this.recomputeStats(true);
+    soundEngine.playLevelUp();
+    this.pushToast(`Nhận chiến công "${def.name}": ${def.rewardLabel}!`, 'quest');
+    this.saveNow();
+    this.emitHud();
+    return true;
+  }
+
+  // --- ENDLESS WAVE ARENA ---
+
+  public startEndlessArena(): void {
+    if (this.arenaActive) return;
+    this.preArenaPos = { x: this.player.x, y: this.player.y };
+    this.arenaActive = true;
+    this.arenaWave = 0;
+    this.arenaNextWaveTimer = 1.6;
+    this.arenaCenterX = 0;
+    this.arenaCenterY = 22 * TILE_SIZE;
+    this.player.x = this.arenaCenterX;
+    this.player.y = this.arenaCenterY;
+    this.drone.x = this.player.x - 36;
+    this.drone.y = this.player.y - 24;
+    this.robotDog.x = this.player.x + 36;
+    this.robotDog.y = this.player.y + 18;
+    this.moveTarget = null;
+    this.enemies = [];
+    this.projectiles = [];
+    this.telegraphs = [];
+    this.activeAirDrop = null;
+    this.activeConvoyEnemyId = null;
+    this.hp = this.maxHp;
+    this.snapCameraToPlayer();
+    soundEngine.playBossWarning();
+    this.pushToast('VÀO ĐẤU TRƯỜNG SINH TỒN VÔ TẬN! Chuẩn bị Đợt 1...', 'warning');
+    this.emitHud();
+  }
+
+  public leaveEndlessArena(): void {
+    if (!this.arenaActive) return;
+    this.arenaActive = false;
+    this.enemies = [];
+    this.projectiles = [];
+    this.telegraphs = [];
+    this.activeBoss = null;
+    this.player.x = 0;
+    this.player.y = 32;
+    this.drone.x = this.player.x - 36;
+    this.drone.y = this.player.y - 24;
+    this.robotDog.x = this.player.x + 36;
+    this.robotDog.y = this.player.y + 18;
+    this.moveTarget = null;
+    this.hp = this.maxHp;
+    this.snapCameraToPlayer();
+    soundEngine.playHeal();
+    this.pushToast(`Đã rời Đấu Trường về Căn Cứ (Kỷ lục: Đợt ${this.bestArenaWave}).`, 'info');
+    this.saveNow();
     this.emitHud();
   }
 
@@ -1020,6 +1465,7 @@ export class GameEngine {
   }
 
   public respawnAtBase(): void {
+    this.arenaActive = false;
     const base = EARTH_LANDMARKS[0];
     this.player.x = base.tileX * TILE_SIZE;
     this.player.y = base.tileY * TILE_SIZE + 32;
@@ -1049,16 +1495,25 @@ export class GameEngine {
 
   private recomputeStats(healDelta: boolean): void {
     const prevMaxHp = this.maxHp;
+    const dm = computeDifficultyModifiers(this.difficulty);
     const stats = computeTotalDefenseAndHp(
       this.level,
       this.attributes,
       this.gear,
-      this.gearUpgradeLevels
+      this.gearUpgradeLevels,
+      Array.from(this.claimedAchievements),
+      this.difficulty
     );
     this.maxHp = stats.maxHp;
     this.totalDef = stats.totalDef;
     this.speedBonusPct = stats.speedBonusPct;
-    this.maxStamina = 100 + this.attributes.agility * 5;
+    this.maxStamina = Math.round(100 + this.attributes.agility * 5 * dm.playerBonusRatio);
+
+    const sets = computeActiveSetCounts(this.gear);
+    const arcticShieldMax = (sets.arctic ?? 0) >= 4 ? Math.round(this.maxHp * 0.25 * dm.playerBonusRatio) : 0;
+    const droneTierShield = this.droneLevel >= 50 ? Math.round(this.maxHp * 0.16 * dm.playerPowerMult) : 0;
+    this.maxShieldHp = Math.max(arcticShieldMax, droneTierShield);
+    this.shieldHp = Math.min(this.shieldHp, this.maxShieldHp);
 
     if (healDelta && this.maxHp > prevMaxHp) {
       this.hp = Math.min(this.maxHp, this.hp + (this.maxHp - prevMaxHp));
@@ -1081,15 +1536,18 @@ export class GameEngine {
 
   private computeCombatPower(): number {
     const activeWlv = this.weaponLevels[this.activeWeapon] ?? 1;
-    const wDmg = weaponDamageAtLevel(this.activeWeapon, activeWlv) * WEAPONS[this.activeWeapon].projectileCount(activeWlv);
-    const droneDmg = companionDamageAtLevel('drone', this.droneLevel);
-    const dogDmg = companionDamageAtLevel('dog', this.dogLevel);
+    const wDmg =
+      weaponDamageAtLevel(this.activeWeapon, activeWlv, this.difficulty) *
+      WEAPONS[this.activeWeapon].projectileCount(activeWlv);
+    const droneDmg = companionDamageAtLevel('drone', this.droneLevel, this.difficulty);
+    const dogDmg = companionDamageAtLevel('dog', this.dogLevel, this.difficulty);
+    const dm = computeDifficultyModifiers(this.difficulty);
     return Math.round(
       wDmg * 2.2 +
         this.totalDef * 3.0 +
         this.maxHp * 0.45 +
         (droneDmg + dogDmg) * 1.8 +
-        this.level * 25
+        this.level * 25 * dm.playerPowerMult
     );
   }
 
@@ -1107,6 +1565,12 @@ export class GameEngine {
     if (this.shakeTimer > 0) this.shakeTimer -= dt;
     if (this.fireCooldown > 0) this.fireCooldown -= dt;
     if (this.grenadeCooldown > 0) this.grenadeCooldown -= dt;
+    if (this.autoFireEnabled && this.autoGrenadeTimer > 0) {
+      this.autoGrenadeTimer = Math.max(0, this.autoGrenadeTimer - dt);
+    }
+    if (this.magnetSweepTimer > 0) {
+      this.magnetSweepTimer = Math.max(0, this.magnetSweepTimer - dt);
+    }
     if (this.playerAttackingTimer > 0) this.playerAttackingTimer -= dt;
     if (this.player.invulnTimer > 0) this.player.invulnTimer -= dt;
     if (this.player.hitFlash > 0) this.player.hitFlash -= dt;
@@ -1116,8 +1580,15 @@ export class GameEngine {
     this.mouseWorldY = this.mouseScreenY + this.camY;
 
     this.updatePlayerMovement(dt);
+    this.updateGearSetPassives(dt);
+    this.updateOverdriveAndCombo(dt);
     this.updateRegionAndDiscovery(dt);
-    this.updateDynamicSpawner(dt);
+    if (this.arenaActive) {
+      this.updateEndlessArena(dt);
+    } else {
+      this.updateDynamicSpawner(dt);
+      this.updateWorldEvents(dt);
+    }
     this.updatePlayerCombat();
     this.updateCompanions(dt);
     this.updateEnemies(dt);
@@ -1234,20 +1705,38 @@ export class GameEngine {
       this.player.isMoving = false;
     }
 
-    // Clamp to Earth World Rim
-    const distFromOrigin = Math.hypot(this.player.x, this.player.y);
-    if (distFromOrigin > MAX_WORLD_PX) {
-      const s = MAX_WORLD_PX / distFromOrigin;
-      this.player.x *= s;
-      this.player.y *= s;
+    // Clamp to Arena boundary or Earth World Rim
+    if (this.arenaActive) {
+      const adx = this.player.x - this.arenaCenterX;
+      const ady = this.player.y - this.arenaCenterY;
+      const adist = Math.hypot(adx, ady);
+      if (adist > this.arenaRadius - 14) {
+        const s = (this.arenaRadius - 14) / adist;
+        this.player.x = this.arenaCenterX + adx * s;
+        this.player.y = this.arenaCenterY + ady * s;
+      }
+    } else {
+      const distFromOrigin = Math.hypot(this.player.x, this.player.y);
+      if (distFromOrigin > MAX_WORLD_PX) {
+        const s = MAX_WORLD_PX / distFromOrigin;
+        this.player.x *= s;
+        this.player.y *= s;
+      }
     }
 
-    this.stamina = Math.min(this.maxStamina, this.stamina + (24 + this.attributes.agility * 1.4) * dt);
+    const sets = computeActiveSetCounts(this.gear);
+    const jungleStaminaMult = (sets.jungle ?? 0) >= 2 ? 1.35 : 1.0;
+    this.stamina = Math.min(
+      this.maxStamina,
+      this.stamina + (24 + this.attributes.agility * 1.4) * jungleStaminaMult * dt
+    );
   }
 
   private tryDodgeRoll(): void {
     if (this.player.isRolling || this.stamina < 24) return;
     this.stamina -= 24;
+    const prevX = this.player.x;
+    const prevY = this.player.y;
     this.player.isRolling = true;
     this.player.rollTimer = 0.25;
     this.player.invulnTimer = 0.34;
@@ -1271,7 +1760,291 @@ export class GameEngine {
         ? this.player.aimAngle
         : Math.atan2(this.mouseWorldY - this.player.y, this.mouseWorldX - this.player.x);
     soundEngine.playDash();
-    this.spawnDustBurst(this.player.x, this.player.y, 6);
+    this.spawnDustBurst(prevX, prevY, 6);
+
+    // Desert 4-piece Set Bonus: Drop an explosive Fire Mine on Dodge Roll!
+    const dm = computeDifficultyModifiers(this.difficulty);
+    const sets = computeActiveSetCounts(this.gear);
+    if ((sets.desert ?? 0) >= 4) {
+      const baseDmg = weaponDamageAtLevel(
+        this.activeWeapon,
+        this.weaponLevels[this.activeWeapon] ?? 1,
+        this.difficulty
+      );
+      const mineDmg = Math.round(baseDmg * 4.5 * (1 + this.attributes.firepower * 0.05 * dm.playerBonusRatio));
+      this.telegraphs.push({
+        x: prevX,
+        y: prevY,
+        radius: 78,
+        progress: 0,
+        color: '#F97316',
+        elapsed: 0,
+        duration: 0.38,
+        damage: mineDmg,
+        attackerLevel: this.level,
+        fromPlayer: true,
+      });
+    }
+  }
+
+  private updateGearSetPassives(dt: number): void {
+    const dm = computeDifficultyModifiers(this.difficulty);
+    const sets = computeActiveSetCounts(this.gear);
+    const hasArctic4 = (sets.arctic ?? 0) >= 4;
+    const hasVolcanic4 = (sets.volcanic ?? 0) >= 4;
+    const hasJungle4 = (sets.jungle ?? 0) >= 4;
+
+    // Arctic 4-piece Energy Shield Auto-Recharge
+    if (this.shieldRegenDelay > 0) this.shieldRegenDelay -= dt;
+    if (hasArctic4 && this.maxShieldHp > 0 && this.shieldHp < this.maxShieldHp && this.shieldRegenDelay <= 0) {
+      this.shieldHp = this.maxShieldHp;
+      soundEngine.playShieldPulse();
+      this.spawnRingParticle(this.player.x, this.player.y - 10, '#38BDF8', 40);
+    }
+
+    // Jungle 4-piece Combat Regen (+3% HP every 3s, scaled by difficulty boost ratio)
+    if (hasJungle4 && this.hp > 0 && this.hp < this.maxHp && dm.playerBonusRatio > 0) {
+      this.jungleRegenTimer += dt;
+      if (this.jungleRegenTimer >= 3.0) {
+        this.jungleRegenTimer = 0;
+        const heal = Math.max(1, Math.round(this.maxHp * 0.03 * dm.playerBonusRatio));
+        this.hp = Math.min(this.maxHp, this.hp + heal);
+        this.spawnDamageText(this.player.x, this.player.y - 34, `+${heal}`, '#4ADE80', false);
+      }
+    }
+
+    // Volcanic 4-piece Lava Burn Aura (burns enemies within 96px every 0.85s)
+    if (hasVolcanic4 && dm.playerBonusRatio > 0) {
+      this.volcanicBurnTimer += dt;
+      if (this.volcanicBurnTimer >= 0.85) {
+        this.volcanicBurnTimer = 0;
+        const wDmg = weaponDamageAtLevel(
+          this.activeWeapon,
+          this.weaponLevels[this.activeWeapon] ?? 1,
+          this.difficulty
+        );
+        const burnDmg = Math.max(4, Math.round(wDmg * 1.15 * dm.playerBonusRatio));
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          const e = this.enemies[j];
+          if (Math.hypot(e.x - this.player.x, e.y - this.player.y) <= 98 + e.radius) {
+            this.damageEnemy(e, burnDmg, false, j);
+            this.spawnSparkBurst(e.x, e.y - 8, '#F97316', 3);
+          }
+        }
+      }
+    }
+
+    // Sync visual player aura flags
+    this.player.shieldRatio = this.maxShieldHp > 0 ? this.shieldHp / this.maxShieldHp : 0;
+    this.player.volcanicAura = hasVolcanic4;
+    this.player.overdriveActive = this.overdriveActiveTimer > 0;
+    this.player.weaponEvolved = this.evolvedWeapons.has(this.activeWeapon);
+  }
+
+  private updateOverdriveAndCombo(dt: number): void {
+    if (this.comboTimer > 0) {
+      this.comboTimer -= dt;
+      if (this.comboTimer <= 0) {
+        this.comboCount = 0;
+      }
+    }
+    if (this.overdriveActiveTimer > 0) {
+      this.overdriveActiveTimer = Math.max(0, this.overdriveActiveTimer - dt);
+    }
+
+    // In Auto mode, automatically unleash Tactical Airstrike once Overdrive hits 100% and enemies are nearby!
+    if (this.autoFireEnabled && this.overdriveCharge >= 100 && this.hasEnemiesAroundPlayer(500)) {
+      this.triggerOverdrive();
+    }
+  }
+
+  // --- WORLD EVENTS: AIR-DROP CRATES & ARMORED TREASURE CONVOY ---
+
+  private updateWorldEvents(dt: number): void {
+    // 1. Update Active Air-Drop Crate
+    if (this.activeAirDrop) {
+      const drop = this.activeAirDrop;
+      drop.timeLeft -= dt;
+      if (drop.z > 0) {
+        drop.z = Math.max(0, drop.z - 110 * dt);
+      }
+
+      const dist = Math.hypot(this.player.x - drop.x, this.player.y - drop.y);
+      drop.inRange = drop.z <= 2 && dist <= drop.captureRadius;
+
+      if (drop.inRange) {
+        drop.captureProgress = Math.min(1, drop.captureProgress + dt / 8.0);
+        drop.ambushTimer -= dt;
+        if (drop.ambushTimer <= 0 && this.enemies.length < 22) {
+          drop.ambushTimer = 2.6;
+          for (let k = 0; k < 2; k++) {
+            const ang = Math.random() * Math.PI * 2;
+            const sx = drop.x + Math.cos(ang) * 320;
+            const sy = drop.y + Math.sin(ang) * 320;
+            const tile = this.world.getTile(Math.floor(sx / TILE_SIZE), Math.floor(sy / TILE_SIZE));
+            if (!isSolidTile(tile)) {
+              const kind = this.pickEnemyKindForBiome(drop.biome, drop.zoneLevel);
+              this.spawnEnemy(kind === 'supply_drone' ? 'soldier' : kind, drop.zoneLevel, sx, sy, k === 0);
+            }
+          }
+        }
+
+        if (drop.captureProgress >= 1) {
+          // Air-Drop Unlocked! Shower Legendary/Mythic Loot + Scrap + Perk Draft!
+          soundEngine.playLevelUp();
+          this.spawnRingParticle(drop.x, drop.y, '#FBBF24', 110);
+          this.spawnSparkBurst(drop.x, drop.y, '#FDE047', 28);
+          const scrapAmt = Math.round(140 * Math.pow(1.06, drop.zoneLevel - 1));
+          this.spawnPickup(drop.x, drop.y, 'scrap', scrapAmt);
+          this.spawnPickup(drop.x - 24, drop.y + 12, 'magnet', 1);
+
+          const rarityRoll = Math.random() < 0.28 + drop.zoneLevel * 0.004 ? 'mythic' : 'legendary';
+          const item1 = generateGearDrop(drop.zoneLevel, undefined, rarityRoll, 35, drop.biome);
+          const item2 = generateGearDrop(drop.zoneLevel, undefined, 'epic', 25, drop.biome, 'cyber');
+          this.spawnPickup(drop.x + 22, drop.y - 10, 'gear', 1, item1);
+          this.spawnPickup(drop.x - 18, drop.y - 16, 'gear', 1, item2);
+
+          this.pushToast('MỞ HÒM TIẾP TẾ THÀNH CÔNG! Rơi Đồ Huyền Thoại/Thần Thoại + Thẻ Kỹ Năng!', 'quest');
+          this.activeAirDrop = null;
+          this.worldEventSpawnTimer = 68;
+          this.queuePerkDraft(true);
+          return;
+        }
+      }
+
+      if (drop.timeLeft <= 0) {
+        this.pushToast('Hòm Tiếp Tế đã hết thời gian thu giữ.', 'info');
+        this.activeAirDrop = null;
+        this.worldEventSpawnTimer = 55;
+      }
+      return;
+    }
+
+    // 2. Check Active Treasure Convoy
+    if (this.activeConvoyEnemyId) {
+      const exists = this.enemies.some((e) => e.id === this.activeConvoyEnemyId);
+      if (!exists) {
+        this.activeConvoyEnemyId = null;
+        this.worldEventSpawnTimer = 65;
+      }
+      return;
+    }
+
+    // 3. Spawn a new World Event periodically outside Base
+    const distTiles = Math.hypot(this.player.x / TILE_SIZE, this.player.y / TILE_SIZE);
+    if (distTiles < 28) return;
+
+    this.worldEventSpawnTimer -= dt;
+    if (this.worldEventSpawnTimer > 0) return;
+
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 360 + Math.random() * 220;
+      const ex = this.player.x + Math.cos(ang) * dist;
+      const ey = this.player.y + Math.sin(ang) * dist;
+      const tile = this.world.getTile(Math.floor(ex / TILE_SIZE), Math.floor(ey / TILE_SIZE));
+      if (isSolidTile(tile)) continue;
+
+      const biome = this.world.getBiomeAtWorld(ex, ey);
+      const zoneLv = this.world.getZoneLevelAtWorld(ex, ey);
+      this.worldEventToggle += 1;
+
+      if (this.worldEventToggle % 2 === 1) {
+        this.activeAirDrop = {
+          x: ex,
+          y: ey,
+          z: 240,
+          captureRadius: 96,
+          captureProgress: 0,
+          inRange: false,
+          timeLeft: 75,
+          ambushTimer: 1.5,
+          zoneLevel: zoneLv,
+          biome,
+        };
+        soundEngine.playAirdrop();
+        this.pushToast('SỰ KIỆN: Hòm Tiếp Tế vừa rơi gần đây! Hãy đến giữ vòng 8s để nhận đồ hiếm!', 'quest');
+      } else {
+        this.spawnEnemy('supply_drone', zoneLv, ex, ey, true);
+        const convoy = this.enemies[this.enemies.length - 1];
+        if (convoy) {
+          convoy.isConvoy = true;
+          convoy.maxHp = Math.round(convoy.maxHp * 2.1);
+          convoy.hp = convoy.maxHp;
+          convoy.scrapReward = Math.round(convoy.scrapReward * 3.5);
+          this.activeConvoyEnemyId = convoy.id;
+          soundEngine.playAirdrop();
+          this.pushToast('SỰ KIỆN: Drone Chở Kho Báu Hoàng Kim xuất hiện! Bắn hạ ngay để hốt đồ xịn!', 'reward');
+        }
+      }
+      return;
+    }
+    this.worldEventSpawnTimer = 12;
+  }
+
+  // --- ENDLESS WAVE ARENA ---
+
+  private updateEndlessArena(dt: number): void {
+    const alive = this.enemies.length;
+    if (alive > 0) return;
+
+    if (this.arenaWave > 0 && this.arenaNextWaveTimer <= 0) {
+      // Just finished a wave!
+      if (this.arenaWave > this.bestArenaWave) {
+        this.bestArenaWave = this.arenaWave;
+      }
+      const rewardScrap = Math.round(55 * Math.pow(1.07, this.level - 1) * (1 + this.arenaWave * 0.25));
+      this.scrap += rewardScrap;
+      soundEngine.playQuestComplete();
+      this.pushToast(`Vượt Đợt ${this.arenaWave}! Thưởng +${rewardScrap.toLocaleString()} Scrap!`, 'reward');
+
+      // Every 3 waves, drop a magnet + guaranteed Perk Draft!
+      if (this.arenaWave % 3 === 0) {
+        this.spawnPickup(this.player.x + 28, this.player.y, 'magnet', 1);
+        this.queuePerkDraft(true);
+      }
+      this.saveNow();
+      this.arenaNextWaveTimer = 3.2;
+      return;
+    }
+
+    this.arenaNextWaveTimer -= dt;
+    if (this.arenaNextWaveTimer <= 0) {
+      this.arenaWave += 1;
+      const waveLevel = Math.min(MAX_LEVEL, Math.max(this.level, this.level + Math.floor((this.arenaWave - 1) * 1.6)));
+      const count = Math.min(22, 6 + this.arenaWave * 2);
+      const kinds: EnemyKind[] = ['soldier', 'flamer', 'sniper', 'frost_golem', 'heavy_mech', 'magma_tank'];
+
+      for (let i = 0; i < count; i++) {
+        const ang = (i / count) * Math.PI * 2 + Math.random() * 0.25;
+        const r = this.arenaRadius - 42;
+        const sx = this.arenaCenterX + Math.cos(ang) * r;
+        const sy = this.arenaCenterY + Math.sin(ang) * r;
+        const kind = kinds[Math.floor(Math.random() * Math.min(kinds.length, 2 + Math.floor(this.arenaWave / 2)))];
+        const isElite = i % 4 === 0 && this.arenaWave >= 2;
+        this.spawnEnemy(kind, waveLevel, sx, sy, isElite);
+        const last = this.enemies[this.enemies.length - 1];
+        if (last) last.isArena = true;
+      }
+
+      if (this.arenaWave % 5 === 0) {
+        this.spawnLandmarkBoss(
+          `arena_boss_${this.arenaWave}`,
+          `CHÚA TỂ ĐẤU TRƯỜNG ĐỢT ${this.arenaWave}`,
+          waveLevel,
+          this.arenaCenterX,
+          this.arenaCenterY - 260,
+          this.arenaWave >= 15
+        );
+      }
+
+      soundEngine.playBossWarning();
+      this.pushToast(
+        `ĐẤU TRƯỜNG — ĐỢT ${this.arenaWave} (Quái Lv.${waveLevel}${this.arenaWave % 5 === 0 ? ' + BOSS!' : ''})`,
+        'warning'
+      );
+      this.emitHud();
+    }
   }
 
   private updateRegionAndDiscovery(dt: number): void {
@@ -1421,8 +2194,9 @@ export class GameEngine {
   }
 
   private spawnEnemy(kind: EnemyKind, level: number, x: number, y: number, isElite: boolean): void {
-    const hpMult = enemyHpMultiplier(level) * (isElite ? 2.4 : 1);
-    const dmgMult = enemyDamageMultiplier(level) * (isElite ? 1.35 : 1);
+    const dm = computeDifficultyModifiers(this.difficulty);
+    const hpMult = enemyHpMultiplier(level, this.difficulty) * (isElite ? 2.4 : 1);
+    const dmgMult = enemyDamageMultiplier(level, this.difficulty) * (isElite ? 1.35 : 1);
 
     const baseTable: Record<EnemyKind, { hp: number; dmg: number; speed: number; radius: number; z: number; xp: number; scrap: number }> = {
       soldier: { hp: 52, dmg: 11, speed: 84, radius: 13, z: 0, xp: 24, scrap: 14 },
@@ -1456,7 +2230,7 @@ export class GameEngine {
       radius: isElite ? base.radius + 3 : base.radius,
       hp: maxHp,
       maxHp,
-      speed: base.speed,
+      speed: base.speed * dm.monsterSpeedMult,
       damage,
       xpReward,
       scrapReward,
@@ -1555,39 +2329,107 @@ export class GameEngine {
         this.mouseWorldX - this.player.x
       );
     }
+
+    if (this.autoFireEnabled && !this.player.isRolling && this.autoGrenadeTimer <= 0) {
+      const grenadeTarget = this.findClosestEnemyToCursor(this.player.x, this.player.y, 320, false);
+      if (grenadeTarget) {
+        this.launchGrenadeAt(grenadeTarget.x, grenadeTarget.y);
+        this.autoGrenadeTimer = this.getAutoGrenadeInterval();
+        this.playerAttackingTimer = Math.max(this.playerAttackingTimer, 0.5);
+      }
+    }
   }
 
   private fireActiveWeapon(): void {
+    const dm = computeDifficultyModifiers(this.difficulty);
     const wDef = WEAPONS[this.activeWeapon];
     const wLv = this.weaponLevels[this.activeWeapon] ?? 1;
-    const fireInterval = weaponFireIntervalAtLevel(this.activeWeapon, wLv);
+    const isEvolved = this.evolvedWeapons.has(this.activeWeapon);
+    const sets = computeActiveSetCounts(this.gear);
+    const ach = computeAchievementBonuses(Array.from(this.claimedAchievements));
+
+    const rapidLv = this.perks.rapid_reload ?? 0;
+    const comboRateBonus = Math.min(0.2, this.comboCount * 0.008) * dm.playerBonusRatio;
+    const overdriveRateBonus = this.overdriveActiveTimer > 0 ? 0.3 * dm.playerPowerMult : 0;
+    const evoRateBonus = isEvolved && this.activeWeapon === 'M' ? 0.22 * dm.playerBonusRatio : 0;
+    const totalRateMult =
+      1 +
+      (rapidLv * 0.09 + ach.fireRatePct / 100) * dm.playerBonusRatio +
+      comboRateBonus +
+      overdriveRateBonus +
+      evoRateBonus;
+
+    const fireInterval = Math.max(
+      0.036,
+      weaponFireIntervalAtLevel(this.activeWeapon, wLv, this.difficulty) / totalRateMult
+    );
     this.fireCooldown = fireInterval;
     this.player.muzzleFlash = 0.065;
     this.playerAttackingTimer = 0.48;
     soundEngine.playShoot(this.activeWeapon);
 
-    const count = wDef.projectileCount(wLv);
-    const baseDmg = weaponDamageAtLevel(this.activeWeapon, wLv);
-    const firepowerMult = 1 + this.attributes.firepower * 0.055;
-    const critChance = Math.min(0.75, 0.1 + this.attributes.crit * 0.025);
+    const extraBarrels = isEvolved && (this.activeWeapon === 'R' || this.activeWeapon === 'L') ? 1 : 0;
+    const count = wDef.projectileCount(wLv) + extraBarrels;
+    const baseDmg = weaponDamageAtLevel(this.activeWeapon, wLv, this.difficulty);
+    const evoDmgMult = isEvolved
+      ? 1 + (this.activeWeapon === 'L' ? 0.45 : this.activeWeapon === 'R' ? 0.4 : 0.35) * dm.playerPowerMult
+      : 1;
+    const volcanicDmgMult = (sets.volcanic ?? 0) >= 2 ? 1 + 0.2 * dm.playerBonusRatio : 1;
+    const overdriveDmgMult = this.overdriveActiveTimer > 0 ? 1 + 0.25 * dm.playerPowerMult : 1;
+    const firepowerMult =
+      (1 + this.attributes.firepower * 0.055 * dm.playerBonusRatio) *
+      evoDmgMult *
+      volcanicDmgMult *
+      overdriveDmgMult *
+      (1 + (ach.damagePct * dm.playerBonusRatio) / 100);
+
+    const desertCritChance = (sets.desert ?? 0) >= 2 ? 0.12 * dm.playerBonusRatio : 0;
+    const desertCritDmg = (sets.desert ?? 0) >= 2 ? 0.25 * dm.playerBonusRatio : 0;
+    const critChance = Math.min(0.85, 0.1 + this.attributes.crit * 0.025 * dm.playerBonusRatio + desertCritChance);
+    const critMult = 1.85 + desertCritDmg;
+
+    const ricochetLv = this.perks.ricochet ?? 0;
+    const cryoLv = this.perks.cryo_rounds ?? 0;
+    const lightningLv = this.perks.chain_lightning ?? 0;
+
+    const bounces = ricochetLv > 0 ? 1 + Math.floor(ricochetLv / 2) : isEvolved && this.activeWeapon === 'R' ? 2 : 0;
+    const lightningChance =
+      isEvolved && this.activeWeapon === 'M'
+        ? 0.55
+        : lightningLv > 0
+        ? 0.16 + lightningLv * 0.1
+        : 0;
+    const cryoLevel = isEvolved && this.activeWeapon === 'L' ? Math.max(3, cryoLv) : cryoLv;
+    const explosiveRadius = isEvolved && this.activeWeapon === 'S' ? 54 : 0;
 
     const originX = this.player.x + Math.cos(this.player.aimAngle) * 18;
     const originY = this.player.y - 16 + Math.sin(this.player.aimAngle) * 18;
+
+    const bulletColor = isEvolved ? WEAPON_EVOLUTIONS[this.activeWeapon].color : wDef.color;
 
     for (let i = 0; i < count; i++) {
       const offset =
         count === 1 ? 0 : (i / (count - 1) - 0.5) * wDef.spreadAngle;
       const angle = this.player.aimAngle + offset;
       const crit = Math.random() < critChance;
-      const damage = Math.round(baseDmg * firepowerMult * (crit ? 1.85 : 1));
+      const damage = Math.round(baseDmg * firepowerMult * (crit ? critMult : 1));
 
       this.projectiles.push({
         x: originX,
         y: originY,
         vx: Math.cos(angle) * wDef.bulletSpeed,
         vy: Math.sin(angle) * wDef.bulletSpeed,
-        radius: this.activeWeapon === 'L' ? 5 : this.activeWeapon === 'S' ? 4.5 : 3.5,
-        color: wDef.color,
+        radius:
+          this.activeWeapon === 'L'
+            ? isEvolved
+              ? 7.5
+              : 5
+            : this.activeWeapon === 'S'
+            ? isEvolved
+              ? 5.5
+              : 4.5
+            : 3.5,
+        color: bulletColor,
         glow: wDef.glowColor,
         fromPlayer: true,
         isLaser: this.activeWeapon === 'L',
@@ -1595,9 +2437,13 @@ export class GameEngine {
         damage,
         crit,
         life: wDef.range / wDef.bulletSpeed,
-        pierce: wDef.pierce,
+        pierce: wDef.pierce || (isEvolved && this.activeWeapon === 'R'),
         hitIds: new Set(),
         attackerLevel: this.level,
+        bouncesLeft: bounces,
+        explosiveRadius,
+        cryoLevel,
+        lightningChance,
       });
     }
   }
@@ -1612,6 +2458,8 @@ export class GameEngine {
   }
 
   private findPickupForDrone(scanRadius: number): LivePickup | null {
+    let bestMagnet: LivePickup | null = null;
+    let bestMagnetDist = Infinity;
     let bestGear: LivePickup | null = null;
     let bestGearDist = Infinity;
     let bestAny: LivePickup | null = null;
@@ -1621,7 +2469,12 @@ export class GameEngine {
       const dPlayer = Math.hypot(p.x - this.player.x, p.y - this.player.y);
       if (dPlayer > scanRadius) continue;
       const dDrone = Math.hypot(p.x - this.drone.x, p.y - this.drone.y);
-      if (p.kind === 'gear') {
+      if (p.kind === 'magnet') {
+        if (dDrone < bestMagnetDist) {
+          bestMagnetDist = dDrone;
+          bestMagnet = p;
+        }
+      } else if (p.kind === 'gear') {
         if (dDrone < bestGearDist) {
           bestGearDist = dDrone;
           bestGear = p;
@@ -1632,13 +2485,36 @@ export class GameEngine {
         bestAny = p;
       }
     }
-    return bestGear ?? bestAny;
+    return bestMagnet ?? bestGear ?? bestAny;
   }
 
   private updateCompanions(dt: number): void {
-    // --- 1. FLYING DRONE (FALCON-D1): COMBAT + AUTO-LOOT WHEN CLEAR ---
+    // --- 1. FLYING DRONE (FALCON-D1): COMBAT + EVOLUTION SKILLS + AUTO-LOOT WHEN CLEAR ---
     if (this.drone.muzzleFlash > 0) this.drone.muzzleFlash -= dt;
     if (this.drone.fireCooldown > 0) this.drone.fireCooldown -= dt;
+    if (this.drone.orbitalCooldown > 0) this.drone.orbitalCooldown -= dt;
+    if (this.drone.shieldCooldown > 0) this.drone.shieldCooldown -= dt;
+
+    const dm = computeDifficultyModifiers(this.difficulty);
+    const sets = computeActiveSetCounts(this.gear);
+    const cyberCompanionMult = (sets.cyber ?? 0) >= 2 ? 1 + 0.28 * dm.playerBonusRatio : 1.0;
+    const overclockLv = this.perks.drone_overclock ?? 0;
+    const rapidLv = this.perks.rapid_reload ?? 0;
+    const companionDmgMult = cyberCompanionMult * (1 + overclockLv * 0.18 * dm.playerBonusRatio);
+    const companionCdMult = Math.max(0.55, 1 - overclockLv * 0.08 * dm.playerBonusRatio);
+    const companionRateMult =
+      1 +
+      rapidLv * 0.09 * dm.playerBonusRatio +
+      (this.overdriveActiveTimer > 0 ? 0.25 * dm.playerPowerMult : 0);
+
+    // Drone Active Skill 2 (Lv.50+): Photon Aegis Shield every 14s
+    if (this.droneLevel >= 50 && this.drone.shieldCooldown <= 0 && this.maxShieldHp > 0 && this.shieldHp < this.maxShieldHp) {
+      this.drone.shieldCooldown = 14 * companionCdMult;
+      this.shieldHp = Math.min(this.maxShieldHp, this.shieldHp + Math.round(this.maxHp * 0.16));
+      soundEngine.playShieldPulse();
+      this.spawnRingParticle(this.player.x, this.player.y - 12, '#38BDF8', 46);
+      this.spawnDamageText(this.player.x, this.player.y - 42, 'DRONE: KHIÊN PHOTON!', '#38BDF8', false);
+    }
 
     this.drone.orbitAngle += dt * 1.4;
     const combatThreatNearby = this.hasEnemiesAroundPlayer(470);
@@ -1701,16 +2577,40 @@ export class GameEngine {
           droneTarget.x - this.drone.x
         );
 
+        // Drone Active Skill 1 (Lv.25+): Orbital Laser Sweep — clears enemy bullets & zaps nearby foes!
+        if (this.droneLevel >= 25 && this.drone.orbitalCooldown <= 0 && this.hasEnemiesAroundPlayer(220)) {
+          this.drone.orbitalCooldown = 9.0 * companionCdMult;
+          soundEngine.playLightning();
+          this.spawnRingParticle(this.player.x, this.player.y - 10, '#38BDF8', 180);
+          const sweepDmg = Math.round(
+            companionDamageAtLevel('drone', this.droneLevel, this.difficulty) * 2.8 * companionDmgMult
+          );
+          for (let pIdx = this.projectiles.length - 1; pIdx >= 0; pIdx--) {
+            const b = this.projectiles[pIdx];
+            if (!b.fromPlayer && Math.hypot(b.x - this.player.x, b.y - this.player.y) <= 185) {
+              this.spawnSparkBurst(b.x, b.y, '#38BDF8', 2);
+              this.projectiles.splice(pIdx, 1);
+            }
+          }
+          for (let j = this.enemies.length - 1; j >= 0; j--) {
+            const e = this.enemies[j];
+            if (Math.hypot(e.x - this.player.x, e.y - this.player.y) <= 185 + e.radius) {
+              this.damageEnemy(e, sweepDmg, true, j);
+            }
+          }
+        }
+
         if (this.drone.fireCooldown <= 0) {
-          const interval = Math.max(0.14, 0.34 - (this.droneLevel - 1) * 0.002);
+          const interval = Math.max(0.11, (0.34 - (this.droneLevel - 1) * 0.002) / companionRateMult);
           this.drone.fireCooldown = interval;
           this.drone.muzzleFlash = 0.06;
           soundEngine.playDroneShoot();
 
           const shots = this.droneLevel >= 80 ? 3 : this.droneLevel >= 40 ? 2 : 1;
           const dmg = Math.round(
-            companionDamageAtLevel('drone', this.droneLevel) *
-              (1 + this.attributes.firepower * 0.03)
+            companionDamageAtLevel('drone', this.droneLevel, this.difficulty) *
+              (1 + this.attributes.firepower * 0.03 * dm.playerBonusRatio) *
+              companionDmgMult
           );
           for (let i = 0; i < shots; i++) {
             const spread = shots === 1 ? 0 : (i / (shots - 1) - 0.5) * 0.14;
@@ -1742,9 +2642,11 @@ export class GameEngine {
       }
     }
 
-    // --- 2. ROBOT DOG (K9-IRON) ---
+    // --- 2. ROBOT DOG (K9-IRON) + EVOLUTION SKILLS ---
     if (this.robotDog.muzzleFlash > 0) this.robotDog.muzzleFlash -= dt;
     if (this.robotDog.fireCooldown > 0) this.robotDog.fireCooldown -= dt;
+    if (this.robotDog.pounceCooldown > 0) this.robotDog.pounceCooldown -= dt;
+    if (this.robotDog.howlCooldown > 0) this.robotDog.howlCooldown -= dt;
 
     const dogTarget = this.findClosestEnemyToCursor(this.player.x, this.player.y, 440, true);
     let desiredX = this.player.x + Math.cos(this.player.aimAngle + 2.3) * 44;
@@ -1788,16 +2690,46 @@ export class GameEngine {
         dogTarget.x - this.robotDog.x
       );
 
+      // K9 Active Skill 1 (Lv.25+): Cyber Pounce — lunges & stuns target for 1.6s!
+      if (this.dogLevel >= 25 && this.robotDog.pounceCooldown <= 0) {
+        const tIdx = this.enemies.findIndex((item) => item.id === dogTarget.id);
+        if (tIdx !== -1) {
+          this.robotDog.pounceCooldown = 7.5 * companionCdMult;
+          soundEngine.playDogPounce();
+          this.spawnSparkBurst(dogTarget.x, dogTarget.y - 10, '#FBBF24', 12);
+          this.spawnRingParticle(dogTarget.x, dogTarget.y, '#F59E0B', 42);
+          dogTarget.stunTimer = Math.max(dogTarget.stunTimer ?? 0, dogTarget.isBoss ? 0.9 : 1.6);
+          const pounceDmg = Math.round(
+            companionDamageAtLevel('dog', this.dogLevel, this.difficulty) * 3.5 * companionDmgMult
+          );
+          this.damageEnemy(dogTarget, pounceDmg, true, tIdx);
+        }
+      }
+
+      // K9 Active Skill 2 (Lv.50+): Alpha Howl — marks enemies in 260px (+30% damage taken for 5s)!
+      if (this.dogLevel >= 50 && this.robotDog.howlCooldown <= 0) {
+        this.robotDog.howlCooldown = 13.0 * companionCdMult;
+        soundEngine.playDogPounce();
+        this.spawnRingParticle(this.robotDog.x, this.robotDog.y, '#FDE047', 240);
+        this.spawnDamageText(this.robotDog.x, this.robotDog.y - 34, 'K9: HÚ ĐÁNH DẤU (+30% ST)!', '#FDE047', false);
+        for (const e of this.enemies) {
+          if (Math.hypot(e.x - this.robotDog.x, e.y - this.robotDog.y) <= 260) {
+            e.markedTimer = 5.0;
+          }
+        }
+      }
+
       if (this.robotDog.fireCooldown <= 0) {
-        const interval = Math.max(0.18, 0.42 - (this.dogLevel - 1) * 0.0024);
+        const interval = Math.max(0.14, (0.42 - (this.dogLevel - 1) * 0.0024) / companionRateMult);
         this.robotDog.fireCooldown = interval;
         this.robotDog.muzzleFlash = 0.07;
         soundEngine.playDogShoot();
 
         const shots = this.dogLevel >= 60 ? 3 : 2;
         const dmg = Math.round(
-          companionDamageAtLevel('dog', this.dogLevel) *
-            (1 + this.attributes.firepower * 0.03)
+          companionDamageAtLevel('dog', this.dogLevel, this.difficulty) *
+            (1 + this.attributes.firepower * 0.03 * dm.playerBonusRatio) *
+            companionDmgMult
         );
         for (let i = 0; i < shots; i++) {
           const spread = (i / (shots - 1) - 0.5) * 0.14;
@@ -1836,12 +2768,25 @@ export class GameEngine {
 
     for (const e of this.enemies) {
       if (e.hitFlash > 0) e.hitFlash -= dt;
-      if (e.fireCooldown > 0) e.fireCooldown -= dt;
+      if (e.chillTimer && e.chillTimer > 0) e.chillTimer = Math.max(0, e.chillTimer - dt);
+      if (e.markedTimer && e.markedTimer > 0) e.markedTimer = Math.max(0, e.markedTimer - dt);
+      if (e.stunTimer && e.stunTimer > 0) {
+        e.stunTimer = Math.max(0, e.stunTimer - dt);
+        continue; // Stunned enemies cannot move or fire!
+      }
+      const enemyFireRate = computeDifficultyModifiers(this.difficulty).monsterFireRateMult;
+      if (e.fireCooldown > 0) {
+        e.fireCooldown -= dt * enemyFireRate * (e.chillTimer && e.chillTimer > 0 ? 0.65 : 1);
+      }
 
       const dx = this.player.x - e.x;
       const dy = this.player.y - e.y;
       const dist = Math.hypot(dx, dy);
       const angleToPlayer = Math.atan2(dy, dx);
+      const cryoLv = this.perks.cryo_rounds ?? 0;
+      const slowFactor =
+        e.chillTimer && e.chillTimer > 0 ? Math.max(0.35, 1 - (0.24 + cryoLv * 0.08)) : 1;
+      const effSpeed = e.speed * slowFactor;
 
       if (e.isBoss && dist < 760) {
         const phase = e.hp < e.maxHp * 0.35 ? 3 : e.hp < e.maxHp * 0.7 ? 2 : 1;
@@ -1948,16 +2893,16 @@ export class GameEngine {
       if (dist > preferredDist) {
         this.moveEntityWithCollision(
           e,
-          Math.cos(angleToPlayer) * e.speed * dt,
-          Math.sin(angleToPlayer) * e.speed * dt,
+          Math.cos(angleToPlayer) * effSpeed * dt,
+          Math.sin(angleToPlayer) * effSpeed * dt,
           e.radius
         );
         e.walkCycle += dt;
       } else if (dist < preferredDist * 0.55) {
         this.moveEntityWithCollision(
           e,
-          -Math.cos(angleToPlayer) * e.speed * 0.6 * dt,
-          -Math.sin(angleToPlayer) * e.speed * 0.6 * dt,
+          -Math.cos(angleToPlayer) * effSpeed * 0.6 * dt,
+          -Math.sin(angleToPlayer) * effSpeed * 0.6 * dt,
           e.radius
         );
         e.walkCycle += dt;
@@ -2046,8 +2991,49 @@ export class GameEngine {
           const dist = Math.hypot(b.x - e.x, b.y - (e.y - e.z - 10));
           if (dist <= e.radius + b.radius + 4) {
             b.hitIds.add(e.id);
+            const hitX = e.x;
+            const hitY = e.y - e.z - 10;
+
+            if (b.cryoLevel && b.cryoLevel > 0) {
+              e.chillTimer = 2.5;
+            }
+
             this.damageEnemy(e, b.damage, b.crit, j);
+
+            // Evolved Spread Fire Explosion AoE
+            if (b.explosiveRadius && b.explosiveRadius > 0) {
+              this.spawnRingParticle(hitX, hitY, '#F97316', b.explosiveRadius);
+              const splashDmg = Math.round(b.damage * 0.55);
+              for (let s = this.enemies.length - 1; s >= 0; s--) {
+                const other = this.enemies[s];
+                if (other.id === e.id) continue;
+                if (Math.hypot(other.x - hitX, other.y - hitY) <= b.explosiveRadius + other.radius) {
+                  this.damageEnemy(other, splashDmg, false, s);
+                }
+              }
+            }
+
+            // Chain Lightning Perk / Evolved M Gatling
+            if (b.lightningChance && b.lightningChance > 0 && Math.random() < b.lightningChance) {
+              this.triggerChainLightning(hitX, hitY, e.id, Math.round(b.damage * 0.65));
+            }
+
+            // Ricochet Perk / Evolved R Nova
             if (!b.pierce) {
+              if (b.bouncesLeft && b.bouncesLeft > 0) {
+                const nextTarget = this.findNearestEnemyExcluding(hitX, hitY, 260, b.hitIds);
+                if (nextTarget) {
+                  b.bouncesLeft -= 1;
+                  const speed = Math.hypot(b.vx, b.vy);
+                  const nang = Math.atan2(nextTarget.y - hitY, nextTarget.x - hitX);
+                  b.vx = Math.cos(nang) * speed;
+                  b.vy = Math.sin(nang) * speed;
+                  b.angle = nang;
+                  b.damage = Math.round(b.damage * 0.78);
+                  b.life = Math.max(b.life, 0.4);
+                  break;
+                }
+              }
               consumed = true;
               break;
             }
@@ -2066,6 +3052,62 @@ export class GameEngine {
     }
   }
 
+  private findNearestEnemyExcluding(
+    x: number,
+    y: number,
+    radius: number,
+    excludeIds: Set<string>
+  ): LiveEnemy | null {
+    let best: LiveEnemy | null = null;
+    let bestDist = radius;
+    for (const e of this.enemies) {
+      if (excludeIds.has(e.id)) continue;
+      const d = Math.hypot(e.x - x, e.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  private triggerChainLightning(startX: number, startY: number, originEnemyId: string, damage: number): void {
+    const chainLv = Math.max(1, this.perks.chain_lightning ?? 1);
+    const maxJumps = 2 + Math.floor(chainLv / 2);
+    const hitSet = new Set<string>([originEnemyId]);
+    let cx = startX;
+    let cy = startY;
+    let jumped = false;
+
+    for (let k = 0; k < maxJumps; k++) {
+      const next = this.findNearestEnemyExcluding(cx, cy, 220, hitSet);
+      if (!next) break;
+      hitSet.add(next.id);
+      jumped = true;
+      const nx = next.x;
+      const ny = next.y - next.z - 12;
+      this.lightningArcs.push({
+        x1: cx,
+        y1: cy,
+        x2: nx,
+        y2: ny,
+        color: '#38BDF8',
+        alpha: 1,
+        life: 0.16,
+        maxLife: 0.16,
+      });
+      const idx = this.enemies.findIndex((item) => item.id === next.id);
+      if (idx !== -1) {
+        this.damageEnemy(next, damage, false, idx);
+      }
+      cx = nx;
+      cy = ny;
+    }
+    if (jumped) {
+      soundEngine.playLightning();
+    }
+  }
+
   private updateGrenades(dt: number): void {
     for (let i = this.liveGrenades.length - 1; i >= 0; i--) {
       const g = this.liveGrenades[i];
@@ -2073,7 +3115,7 @@ export class GameEngine {
       const t = Math.min(1, g.elapsed / g.duration);
       g.x = g.startX + (g.targetX - g.startX) * t;
       g.y = g.startY + (g.targetY - g.startY) * t;
-      g.z = Math.sin(t * Math.PI) * 58;
+      g.z = Math.sin(t * Math.PI) * (g.isSubCluster ? 36 : 58);
       g.fuseRatio = t;
 
       if (t >= 1) {
@@ -2084,15 +3126,41 @@ export class GameEngine {
   }
 
   private explodeGrenade(g: LiveGrenade): void {
-    soundEngine.playExplosion(true);
-    this.triggerShake(8, 0.22);
-    this.spawnRingParticle(g.x, g.y, '#F59E0B', g.radius);
-    this.spawnSparkBurst(g.x, g.y, '#FB923C', 16);
+    soundEngine.playExplosion(!g.isSubCluster);
+    this.triggerShake(g.isSubCluster ? 4 : 8, g.isSubCluster ? 0.12 : 0.22);
+    this.spawnRingParticle(g.x, g.y, g.isSubCluster ? '#FB923C' : '#F59E0B', g.radius);
+    this.spawnSparkBurst(g.x, g.y, '#FB923C', g.isSubCluster ? 8 : 16);
 
     for (let j = this.enemies.length - 1; j >= 0; j--) {
       const e = this.enemies[j];
       if (Math.hypot(e.x - g.x, e.y - g.y) <= g.radius + e.radius) {
         this.damageEnemy(e, g.damage, true, j);
+      }
+    }
+
+    // Cluster Grenade Perk: split into mini sub-bombs on impact!
+    const clusterLv = this.perks.cluster_grenade ?? 0;
+    if (!g.isSubCluster && clusterLv > 0) {
+      const subCount = 1 + clusterLv;
+      const subDmg = Math.round(g.damage * 0.55);
+      for (let k = 0; k < subCount; k++) {
+        const ang = (k / subCount) * Math.PI * 2 + Math.random() * 0.4;
+        const dist = 54 + Math.random() * 32;
+        this.liveGrenades.push({
+          startX: g.x,
+          startY: g.y,
+          x: g.x,
+          y: g.y,
+          targetX: g.x + Math.cos(ang) * dist,
+          targetY: g.y + Math.sin(ang) * dist,
+          z: 10,
+          radius: 64,
+          fuseRatio: 0,
+          elapsed: 0,
+          duration: 0.34,
+          damage: subDmg,
+          isSubCluster: true,
+        });
       }
     }
   }
@@ -2101,13 +3169,26 @@ export class GameEngine {
     for (let i = this.telegraphs.length - 1; i >= 0; i--) {
       const t = this.telegraphs[i];
       t.elapsed += dt;
+      if (t.elapsed < 0) continue; // Staggered airstrike missile delay
       t.progress = Math.min(1, t.elapsed / t.duration);
       if (t.elapsed >= t.duration) {
-        soundEngine.playExplosion(false);
-        this.spawnRingParticle(t.x, t.y, '#EF4444', t.radius);
-        this.spawnSparkBurst(t.x, t.y, '#F97316', 12);
-        if (Math.hypot(this.player.x - t.x, this.player.y - t.y) <= t.radius + 8) {
-          this.damagePlayer(t.damage, t.attackerLevel);
+        soundEngine.playExplosion(Boolean(t.fromPlayer));
+        if (t.fromPlayer) {
+          this.triggerShake(9, 0.2);
+          this.spawnRingParticle(t.x, t.y, '#F59E0B', t.radius);
+          this.spawnSparkBurst(t.x, t.y, '#FDE047', 18);
+          for (let j = this.enemies.length - 1; j >= 0; j--) {
+            const e = this.enemies[j];
+            if (Math.hypot(e.x - t.x, e.y - t.y) <= t.radius + e.radius) {
+              this.damageEnemy(e, t.damage, true, j);
+            }
+          }
+        } else {
+          this.spawnRingParticle(t.x, t.y, '#EF4444', t.radius);
+          this.spawnSparkBurst(t.x, t.y, '#F97316', 12);
+          if (Math.hypot(this.player.x - t.x, this.player.y - t.y) <= t.radius + 8) {
+            this.damagePlayer(t.damage, t.attackerLevel);
+          }
         }
         this.telegraphs.splice(i, 1);
       }
@@ -2117,14 +3198,23 @@ export class GameEngine {
   // --- DAMAGE, DEATH, AUTOMATIC LOOT & AUTO-EQUIP ---
 
   private damageEnemy(e: LiveEnemy, amount: number, crit: boolean, index: number): void {
-    e.hp -= amount;
+    let finalAmt = amount;
+    if (e.markedTimer && e.markedTimer > 0) {
+      finalAmt = Math.round(finalAmt * 1.3);
+    }
+    const cryoLv = this.perks.cryo_rounds ?? 0;
+    if (cryoLv > 0 && e.chillTimer && e.chillTimer > 0) {
+      finalAmt = Math.round(finalAmt * (1 + cryoLv * 0.06));
+    }
+
+    e.hp -= finalAmt;
     e.hitFlash = 0.09;
     soundEngine.playHit(crit);
     this.spawnSparkBurst(e.x, e.y - 12, crit ? '#FDE047' : '#F87171', crit ? 6 : 3);
     this.spawnDamageText(
       e.x + (Math.random() - 0.5) * 14,
       e.y - e.z - 32,
-      crit ? `${amount}!` : `${amount}`,
+      crit ? `${finalAmt}!` : `${finalAmt}`,
       crit ? '#FDE047' : '#F8FAFC',
       crit
     );
@@ -2138,6 +3228,24 @@ export class GameEngine {
     this.enemies.splice(index, 1);
     this.totalKills += 1;
 
+    // Combo Streak & Overdrive Charge
+    this.comboCount += 1;
+    this.comboTimer = 5.0;
+    const sets = computeActiveSetCounts(this.gear);
+    const cyberOverdriveMult = (sets.cyber ?? 0) >= 4 ? 2.0 : 1.0;
+    const baseCharge = e.isBoss ? 36 : e.isElite ? 16 : 6.5;
+    this.overdriveCharge = Math.min(100, this.overdriveCharge + baseCharge * cyberOverdriveMult);
+
+    // Vampiric Perk Lifesteal on kill (scaled by difficulty boost ratio)
+    const dm = computeDifficultyModifiers(this.difficulty);
+    const vampLv = this.perks.vampiric ?? 0;
+    if (vampLv > 0 && this.hp > 0 && this.hp < this.maxHp && dm.playerBonusRatio > 0) {
+      const healPct = ((2 + vampLv * 1.5) * dm.playerBonusRatio) / 100;
+      const heal = Math.max(1, Math.round(this.maxHp * healPct));
+      this.hp = Math.min(this.maxHp, this.hp + heal);
+      this.spawnDamageText(this.player.x + 12, this.player.y - 38, `+${heal}`, '#FB7185', false);
+    }
+
     soundEngine.playExplosion(Boolean(e.isBoss || e.isElite));
     this.spawnSparkBurst(e.x, e.y - 10, '#F59E0B', e.isBoss ? 26 : 12);
     this.spawnRingParticle(e.x, e.y, e.isBoss ? '#EF4444' : '#F59E0B', e.isBoss ? 72 : 34);
@@ -2146,11 +3254,17 @@ export class GameEngine {
       this.hitstopTimer = 0.05;
     }
 
+    const luckyLv = this.perks.lucky_scavenger ?? 0;
+    const ach = computeAchievementBonuses(Array.from(this.claimedAchievements));
+    const lootMult =
+      (1 + (luckyLv * 0.16 + ach.lootPct / 100) * dm.playerBonusRatio) * dm.resourceGainMult;
+    const luckBonus = luckyLv * 6 * dm.playerBonusRatio;
+
     // Grant XP
-    this.grantXp(e.xpReward);
+    this.grantXp(Math.max(1, Math.round(e.xpReward * lootMult)));
 
     // Drop Scrap
-    this.spawnPickup(e.x, e.y, 'scrap', e.scrapReward);
+    this.spawnPickup(e.x, e.y, 'scrap', Math.max(1, Math.round(e.scrapReward * lootMult)));
 
     // Drop consumables occasionally
     if (Math.random() < (e.isBoss ? 0.9 : 0.12)) {
@@ -2160,13 +3274,22 @@ export class GameEngine {
       this.spawnPickup(e.x + (Math.random() - 0.5) * 28, e.y + (Math.random() - 0.5) * 24, 'grenade', 1);
     }
 
-    // Drop Clothing / Armor Gear!
-    const gearDropChance = e.isBoss ? 1.0 : e.isElite || e.kind === 'supply_drone' ? 1.0 : 0.36;
-    const gearRolls = e.isBoss ? (e.kind === 'rim_overlord' ? 3 : 2) : 1;
+    // Medium drop rate for Global Vacuum Magnet item (pulls ALL drops on the entire map!)
+    const magnetChance = e.isBoss || e.isConvoy ? 0.85 : e.isElite ? 0.38 : 0.15;
+    if (Math.random() < magnetChance) {
+      this.spawnPickup(e.x + (Math.random() - 0.5) * 34, e.y + (Math.random() - 0.5) * 28, 'magnet', 1);
+    }
+
+    // Drop Biome-Themed Clothing / Armor Gear!
+    const dropBiome = this.world.getBiomeAtWorld(e.x, e.y);
+    const gearDropChance = e.isBoss || e.isConvoy ? 1.0 : e.isElite || e.kind === 'supply_drone' ? 1.0 : 0.36;
+    const gearRolls = e.kind === 'rim_overlord' ? 3 : e.isBoss || e.isConvoy ? 2 : 1;
     for (let r = 0; r < gearRolls; r++) {
       if (Math.random() < gearDropChance) {
-        const luck = e.kind === 'rim_overlord' ? 42 : e.isBoss ? 26 : e.isElite ? 16 : 0;
-        const item = generateGearDrop(e.level, undefined, undefined, luck);
+        const luck =
+          luckBonus +
+          (e.kind === 'rim_overlord' ? 42 : e.isBoss || e.isConvoy ? 28 : e.isElite ? 16 : 0);
+        const item = generateGearDrop(e.level, undefined, undefined, luck, dropBiome);
         this.spawnPickup(
           e.x + (Math.random() - 0.5) * 44,
           e.y + (Math.random() - 0.5) * 36,
@@ -2175,6 +3298,18 @@ export class GameEngine {
           item
         );
       }
+    }
+
+    // Convoy kill celebration
+    if (e.isConvoy) {
+      this.activeConvoyEnemyId = null;
+      this.worldEventSpawnTimer = 65;
+      this.pushToast('Hạ gục Drone Kho Báu Hoàng Kim! Rơi trang bị quý & Nam Châm Hút Đồ!', 'reward');
+    }
+
+    // Zone Boss / Rim Boss reward: queue a 3-Card Perk Draft!
+    if (e.isBoss && !e.isArena) {
+      this.queuePerkDraft(false);
     }
 
     // Rim Boss Victory Tracking
@@ -2196,7 +3331,21 @@ export class GameEngine {
     if (this.player.invulnTimer > 0 || this.hp <= 0) return;
 
     const reduction = computeDamageReduction(this.totalDef, attackerLevel);
-    const finalDamage = Math.max(1, Math.round(rawAmount * (1 - reduction)));
+    let finalDamage = Math.max(1, Math.round(rawAmount * (1 - reduction)));
+    this.shieldRegenDelay = 8.0;
+
+    // Energy Shield absorbs damage first!
+    if (this.shieldHp > 0) {
+      const absorbed = Math.min(this.shieldHp, finalDamage);
+      this.shieldHp -= absorbed;
+      finalDamage -= absorbed;
+      this.spawnSparkBurst(this.player.x, this.player.y - 14, '#38BDF8', 7);
+      if (finalDamage <= 0) {
+        this.player.invulnTimer = 0.28;
+        this.spawnDamageText(this.player.x, this.player.y - 40, `KHIÊN -${absorbed}`, '#38BDF8', false);
+        return;
+      }
+    }
 
     this.hp = Math.max(0, this.hp - finalDamage);
     this.player.hitFlash = 0.14;
@@ -2215,11 +3364,15 @@ export class GameEngine {
     if (this.level >= MAX_LEVEL) return;
     this.xp += amount;
     let leveledUp = false;
+    let shouldOfferDraft = false;
     while (this.level < MAX_LEVEL && this.xp >= xpRequiredForLevel(this.level)) {
       this.xp -= xpRequiredForLevel(this.level);
       this.level += 1;
       this.skillPoints += 2;
       leveledUp = true;
+      if (this.level === 2 || this.level % 3 === 2) {
+        shouldOfferDraft = true;
+      }
     }
     if (leveledUp) {
       this.recomputeStats(true);
@@ -2229,6 +3382,9 @@ export class GameEngine {
       this.spawnDamageText(this.player.x, this.player.y - 46, `LÊN CẤP ${this.level}!`, '#FBBF24', true);
       this.pushToast(`Chúc mừng! Đặc nhiệm đạt Cấp ${this.level}/${MAX_LEVEL} (+2 Điểm Kỹ Năng)!`, 'quest');
       this.saveNow();
+      if (shouldOfferDraft) {
+        this.queuePerkDraft(true);
+      }
     }
   }
 
@@ -2256,6 +3412,7 @@ export class GameEngine {
   }
 
   private updatePickups(dt: number): void {
+    const globalVacuum = this.magnetSweepTimer > 0;
     for (let i = this.pickups.length - 1; i >= 0; i--) {
       const p = this.pickups[i];
       p.life -= dt;
@@ -2273,14 +3430,18 @@ export class GameEngine {
       const dy = this.player.y - p.y;
       const dist = Math.hypot(dx, dy);
 
-      // Moderate player magnet so closer items fly to player, while farther drops get scooped by the Drone out of combat!
-      if (dist < 95 && dist > 1) {
+      if (globalVacuum && dist > 1) {
+        // Global Vacuum Magnet sweeps EVERY dropped item across the entire map straight to player!
+        const pull = Math.min(dist, 980 * dt);
+        p.x += (dx / dist) * pull;
+        p.y += (dy / dist) * pull;
+      } else if (dist < 105 && dist > 1) {
         const pull = 360 * dt;
         p.x += (dx / dist) * pull;
         p.y += (dy / dist) * pull;
       }
 
-      if (dist < 24) {
+      if (dist < (globalVacuum ? 34 : 24)) {
         this.pickups.splice(i, 1);
         this.collectPickup(p, false);
       }
@@ -2292,7 +3453,14 @@ export class GameEngine {
     const fxX = byDrone ? this.drone.x : this.player.x;
     const fxY = byDrone ? this.drone.y - 26 : this.player.y - 34;
 
-    if (p.kind === 'scrap') {
+    if (p.kind === 'magnet') {
+      this.magnetSweepTimer = 2.8;
+      soundEngine.playShieldPulse();
+      this.spawnRingParticle(this.player.x, this.player.y, '#38BDF8', 165);
+      this.spawnSparkBurst(this.player.x, this.player.y - 10, '#38BDF8', 16);
+      this.spawnDamageText(fxX, fxY, 'NAM CHÂM HÚT TOÀN BẢN ĐỒ!', '#38BDF8', true);
+      return;
+    } else if (p.kind === 'scrap') {
       this.scrap += p.amount;
       soundEngine.playPickup();
       this.spawnDamageText(fxX, fxY, `+${p.amount} Scrap`, '#FBBF24', false);
@@ -2424,6 +3592,16 @@ export class GameEngine {
       }
       t.y += t.vy * dt;
       t.alpha = Math.min(1, (t.life / t.maxLife) * 1.4);
+    }
+
+    for (let i = this.lightningArcs.length - 1; i >= 0; i--) {
+      const arc = this.lightningArcs[i];
+      arc.life -= dt;
+      if (arc.life <= 0) {
+        this.lightningArcs.splice(i, 1);
+        continue;
+      }
+      arc.alpha = Math.max(0, arc.life / Math.max(0.01, arc.maxLife));
     }
   }
 
@@ -2605,11 +3783,45 @@ export class GameEngine {
     }
 
     for (const pk of this.pickups) {
-      if (pk.kind !== 'gear') continue;
+      if (pk.kind !== 'gear' && pk.kind !== 'magnet') continue;
       const dx = Math.floor(pk.x / TILE_SIZE) - pTileX;
       const dy = Math.floor(pk.y / TILE_SIZE) - pTileY;
       if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
-        minimapEntities.push({ dx, dy, kind: 'loot' });
+        minimapEntities.push({ dx, dy, kind: pk.kind === 'magnet' ? 'event' : 'loot' });
+      }
+    }
+
+    // Active World Event (Air-Drop or Golden Convoy)
+    let worldEvent: WorldEventHud | null = null;
+    if (this.activeAirDrop) {
+      const drop = this.activeAirDrop;
+      const dx = Math.floor(drop.x / TILE_SIZE) - pTileX;
+      const dy = Math.floor(drop.y / TILE_SIZE) - pTileY;
+      if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
+        minimapEntities.push({ dx, dy, kind: 'event' });
+      }
+      worldEvent = {
+        kind: 'airdrop',
+        label: drop.z > 4 ? 'Hòm Tiếp Tế đang rơi' : 'Chiếm Hòm Tiếp Tế',
+        distanceMeters: Math.round(Math.hypot(drop.x - this.player.x, drop.y - this.player.y) / TILE_SIZE),
+        progressPct: Math.round(drop.captureProgress * 100),
+        timeLeftSec: Math.max(0, Math.ceil(drop.timeLeft)),
+      };
+    } else if (this.activeConvoyEnemyId) {
+      const convoy = this.enemies.find((e) => e.id === this.activeConvoyEnemyId);
+      if (convoy) {
+        const dx = Math.floor(convoy.x / TILE_SIZE) - pTileX;
+        const dy = Math.floor(convoy.y / TILE_SIZE) - pTileY;
+        if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
+          minimapEntities.push({ dx, dy, kind: 'event' });
+        }
+        worldEvent = {
+          kind: 'convoy',
+          label: 'Drone Kho Báu Hoàng Kim',
+          distanceMeters: Math.round(Math.hypot(convoy.x - this.player.x, convoy.y - this.player.y) / TILE_SIZE),
+          progressPct: Math.round((convoy.hp / Math.max(1, convoy.maxHp)) * 100),
+          timeLeftSec: 0,
+        };
       }
     }
 
@@ -2625,10 +3837,14 @@ export class GameEngine {
     const damageReductionPct = Math.round(
       computeDamageReduction(this.totalDef, this.currentZoneLevel) * 100
     );
+    const activeSetCounts = computeActiveSetCounts(this.gear);
+    const arenaRemaining = this.arenaActive ? this.enemies.filter((e) => e.isArena).length : 0;
 
     this.callbacks.onHudUpdate({
       hp: Math.round(this.hp),
       maxHp: this.maxHp,
+      shieldHp: Math.round(this.shieldHp),
+      maxShieldHp: Math.round(this.maxShieldHp),
       totalDef: this.totalDef,
       damageReductionPct,
       stamina: Math.round(this.stamina),
@@ -2646,6 +3862,7 @@ export class GameEngine {
       activeWeapon: this.activeWeapon,
       unlockedWeapons: Array.from(this.unlockedWeapons),
       weaponLevels: { ...this.weaponLevels },
+      evolvedWeapons: Array.from(this.evolvedWeapons),
       gear: {
         helmet: { ...this.gear.helmet },
         jacket: { ...this.gear.jacket },
@@ -2653,12 +3870,30 @@ export class GameEngine {
         boots: { ...this.gear.boots },
       },
       gearUpgradeLevels: { ...this.gearUpgradeLevels },
+      activeSetCounts,
       droneLevel: this.droneLevel,
       dogLevel: this.dogLevel,
       pouchLevel: this.pouchLevel,
       attributes: { ...this.attributes },
+      perks: { ...this.perks },
+      pendingPerkDrafts: this.pendingPerkDrafts,
+      perkDraftChoices: this.perkDraftChoices ? [...this.perkDraftChoices] : null,
+      claimedAchievements: Array.from(this.claimedAchievements),
+      claimableAchievements: this.getClaimableAchievements(),
+      overdriveCharge: Math.round(this.overdriveCharge),
+      overdriveActiveTimer: this.overdriveActiveTimer,
+      comboCount: this.comboCount,
+      comboTimer: this.comboTimer,
+      worldEvent,
+      arena: {
+        active: this.arenaActive,
+        wave: this.arenaWave,
+        bestWave: this.bestArenaWave,
+        enemiesRemaining: arenaRemaining,
+        nextWaveCountdown: Math.max(0, this.arenaNextWaveTimer),
+      },
       biome: this.currentBiome,
-      landmarkName: this.currentLandmarkName,
+      landmarkName: this.arenaActive ? `Đấu Trường — Đợt ${this.arenaWave}` : this.currentLandmarkName,
       zoneLevel: this.currentZoneLevel,
       distanceFromBase: Math.round(Math.hypot(pTileX, pTileY)),
       worldRadiusTiles: WORLD_RADIUS_TILES,
@@ -2674,14 +3909,19 @@ export class GameEngine {
       playTimeSec: Math.round(this.playTimeSec),
       minimapEntities,
       grenadeCooldown: this.grenadeCooldown,
+      autoGrenadeCooldown: this.autoGrenadeTimer,
+      autoGrenadeInterval: this.getAutoGrenadeInterval(),
       companions: {
         droneLocked: this.drone.lockedEnemyId !== null,
         droneLooting: this.drone.lootingPickupId !== null,
+        droneTier: computeCompanionTier(this.droneLevel),
         dogLocked: this.robotDog.lockedEnemyId !== null,
+        dogTier: computeCompanionTier(this.dogLevel),
         lockedTargetName,
       },
       autoFireEnabled: this.autoFireEnabled,
       combatPower: this.computeCombatPower(),
+      difficulty: this.difficulty,
     });
   }
 
@@ -2712,8 +3952,8 @@ export class GameEngine {
     const minR = Math.floor(viewCamY / TILE_SIZE) - 1;
     const maxR = Math.floor((viewCamY + h) / TILE_SIZE) + 2;
 
-    // 1. Ground Tiles
-    const extrudedTiles: { tile: TileType; c: number; r: number; px: number; py: number }[] = [];
+    // 1. Ground Tiles (with N/S/E/W neighbor bitmask: 1=N, 2=S, 4=E, 8=W)
+    const extrudedTiles: { tile: TileType; c: number; r: number; px: number; py: number; mask: number }[] = [];
     for (let r = minR; r <= maxR; r++) {
       for (let c = minC; c <= maxC; c++) {
         const tile = this.world.getTile(c, r);
@@ -2728,16 +3968,55 @@ export class GameEngine {
           tile === TileType.SANDBAG ||
           tile === TileType.CRATE
         ) {
-          drawGroundTile(ctx, TileType.GRASS, c, r, px, py, this.elapsedTime);
-          extrudedTiles.push({ tile, c, r, px, py });
+          const underlay =
+            tile === TileType.DESERT_MESA
+              ? TileType.SAND
+              : tile === TileType.ICE_CLIFF
+              ? TileType.SNOW
+              : tile === TileType.BASALT_CLIFF
+              ? TileType.VOLCANIC
+              : tile === TileType.STEEL_WALL || tile === TileType.CRATE
+              ? TileType.STEEL_FLOOR
+              : tile === TileType.SANDBAG
+              ? TileType.CAMP_FLOOR
+              : TileType.GRASS;
+          drawGroundTile(ctx, underlay, c, r, px, py, this.elapsedTime, 15);
+          let mask = 0;
+          if (this.world.getTile(c, r - 1) === tile) mask |= 1;
+          if (this.world.getTile(c, r + 1) === tile) mask |= 2;
+          if (this.world.getTile(c + 1, r) === tile) mask |= 4;
+          if (this.world.getTile(c - 1, r) === tile) mask |= 8;
+          extrudedTiles.push({ tile, c, r, px, py, mask });
         } else {
-          drawGroundTile(ctx, tile, c, r, px, py, this.elapsedTime);
+          let mask = 15;
+          if (tile === TileType.WATER) {
+            const isWet = (t: TileType) => t === TileType.WATER || t === TileType.BRIDGE;
+            mask =
+              (isWet(this.world.getTile(c, r - 1)) ? 1 : 0) |
+              (isWet(this.world.getTile(c, r + 1)) ? 2 : 0) |
+              (isWet(this.world.getTile(c + 1, r)) ? 4 : 0) |
+              (isWet(this.world.getTile(c - 1, r)) ? 8 : 0);
+          } else if (tile === TileType.DIRT_ROAD || tile === TileType.DESERT_ROAD) {
+            const isPath = (t: TileType) =>
+              t === tile || t === TileType.BRIDGE || t === TileType.CAMP_FLOOR || t === TileType.HAZARD_FLOOR;
+            mask =
+              (isPath(this.world.getTile(c, r - 1)) ? 1 : 0) |
+              (isPath(this.world.getTile(c, r + 1)) ? 2 : 0) |
+              (isPath(this.world.getTile(c + 1, r)) ? 4 : 0) |
+              (isPath(this.world.getTile(c - 1, r)) ? 8 : 0);
+          }
+          drawGroundTile(ctx, tile, c, r, px, py, this.elapsedTime, mask);
         }
       }
     }
 
-    // 2. Telegraphs & Click-to-Move ground marker
-    for (const t of this.telegraphs) drawTelegraph(ctx, t);
+    // 2. Arena Boundary, Telegraphs & Click-to-Move ground marker
+    if (this.arenaActive) {
+      drawArenaBoundary(ctx, this.arenaCenterX, this.arenaCenterY, this.arenaRadius, this.elapsedTime);
+    }
+    for (const t of this.telegraphs) {
+      if (t.elapsed >= 0) drawTelegraph(ctx, t);
+    }
     if (this.moveTarget) {
       drawMoveTargetMarker(ctx, this.moveTarget.x, this.moveTarget.y, this.moveTarget.pulse, this.elapsedTime);
     }
@@ -2749,7 +4028,7 @@ export class GameEngine {
     for (const wt of extrudedTiles) {
       drawList.push({
         sortY: wt.py + TILE_SIZE,
-        draw: () => drawExtrudedWallTile(ctx, wt.tile, wt.c, wt.r, wt.px, wt.py, this.elapsedTime),
+        draw: () => drawExtrudedWallTile(ctx, wt.tile, wt.c, wt.r, wt.px, wt.py, this.elapsedTime, wt.mask),
       });
     }
 
@@ -2784,6 +4063,14 @@ export class GameEngine {
       drawList.push({
         sortY: ny,
         draw: () => drawNpc25D(ctx, npc, this.elapsedTime),
+      });
+    }
+
+    if (this.activeAirDrop) {
+      const drop = this.activeAirDrop;
+      drawList.push({
+        sortY: drop.y,
+        draw: () => drawAirDrop25D(ctx, drop, this.elapsedTime),
       });
     }
 
@@ -2830,15 +4117,48 @@ export class GameEngine {
       }
     }
 
-    // 5. Projectiles, Grenades, Particles & Floating Combat Texts
+    // 5. Projectiles, Grenades, Lightning Arcs, Particles & Floating Combat Texts
     for (const b of this.projectiles) drawProjectile25D(ctx, b);
     for (const g of this.liveGrenades) drawGrenade25D(ctx, g);
+    drawLightningArcs(ctx, this.lightningArcs);
     drawParticles(ctx, this.particles);
     drawDamageTexts(ctx, this.damageTexts);
 
     ctx.restore();
 
-    // 6. Screen-Space Crosshair (desktop mouse only)
+    // 6. Screen-Space Off-Screen World Event Pointer
+    if (this.activeAirDrop) {
+      const distM = Math.round(
+        Math.hypot(this.activeAirDrop.x - this.player.x, this.activeAirDrop.y - this.player.y) / TILE_SIZE
+      );
+      drawOffscreenEventPointer(
+        ctx,
+        w,
+        h,
+        this.activeAirDrop.x - viewCamX,
+        this.activeAirDrop.y - viewCamY,
+        'HÒM TIẾP TẾ',
+        distM,
+        '#fbbf24'
+      );
+    } else if (this.activeConvoyEnemyId) {
+      const convoy = this.enemies.find((e) => e.id === this.activeConvoyEnemyId);
+      if (convoy) {
+        const distM = Math.round(Math.hypot(convoy.x - this.player.x, convoy.y - this.player.y) / TILE_SIZE);
+        drawOffscreenEventPointer(
+          ctx,
+          w,
+          h,
+          convoy.x - viewCamX,
+          convoy.y - viewCamY,
+          'KHO BÁU',
+          distM,
+          '#f59e0b'
+        );
+      }
+    }
+
+    // 7. Screen-Space Crosshair (desktop mouse only)
     if (this.pointerInside && !this.isTouchInput && !this.paused) {
       drawCrosshair(ctx, this.mouseScreenX, this.mouseScreenY, this.playerAttackingTimer > 0);
     }

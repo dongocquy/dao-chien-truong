@@ -93,7 +93,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 safe-modal sm:p-4 backdrop-blur-sm">
-      <div className="flex max-h-[94dvh] w-full max-w-5xl flex-col border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
+      <div className="flex max-h-[94%] w-full max-w-5xl flex-col border border-slate-700 bg-[#0F1419] text-slate-100 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2 sm:px-5 sm:py-3.5">
           <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">

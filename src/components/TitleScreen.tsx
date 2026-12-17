@@ -1,26 +1,31 @@
 import React from 'react';
-import { Play, RotateCcw, Shield, Sparkles, Volume2, VolumeX } from 'lucide-react';
-import { ASSETS, MAX_LEVEL } from '../game/data';
+import { Play, RotateCcw, Shield, SlidersHorizontal, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { ASSETS, getDifficultyTier, MAX_DIFFICULTY, MAX_LEVEL } from '../game/data';
 import { SavedGameState } from '../game/types';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleScreenProps {
   savedGame: SavedGameState | null;
+  difficulty: number;
   muted: boolean;
   onToggleMute: () => void;
+  onOpenDifficulty: () => void;
   onContinue: () => void;
   onNewGame: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   savedGame,
+  difficulty,
   muted,
   onToggleMute,
+  onOpenDifficulty,
   onContinue,
   onNewGame,
 }) => {
+  const diffTier = getDifficultyTier(difficulty);
   return (
-    <div className="relative flex h-dvh w-full flex-col overflow-y-auto bg-[#0F1419] text-slate-100 safe-top safe-bottom">
+    <div className="relative flex h-full w-full flex-col overflow-y-auto bg-[#0F1419] text-slate-100 safe-top safe-bottom">
       {/* Full-bleed Pixel Art Key Art Background */}
       <img
         src={ASSETS.titleKeyArt}
@@ -31,7 +36,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       <div className="pointer-events-none fixed inset-0 bg-gradient-to-b md:bg-gradient-to-r from-[#0F1419] via-[#0F1419]/85 to-[#0F1419]/60" />
 
       {/* Top Controls Bar */}
-      <div className="relative z-20 flex items-center justify-end gap-2 px-4 pt-3 sm:px-6 sm:pt-5">
+      <div className="relative z-20 flex flex-wrap items-center justify-end gap-2 px-4 pt-3 sm:px-6 sm:pt-5">
+        <button
+          type="button"
+          onClick={onOpenDifficulty}
+          className="flex items-center gap-1.5 whitespace-nowrap border border-slate-700 bg-[#0F1419]/85 px-3 py-2 text-xs font-bold text-slate-200 hover:border-amber-400 cursor-pointer"
+          style={{ borderColor: difficulty > 0 ? `${diffTier.color}88` : undefined }}
+          title={`Quản Trị Độ Khó (Admin): ${difficulty}/${MAX_DIFFICULTY} · ${diffTier.label}`}
+        >
+          <SlidersHorizontal className="h-4 w-4" style={{ color: diffTier.color }} />
+          <span className="font-mono tabular-nums" style={{ color: diffTier.color }}>
+            Admin ĐK: {difficulty}/{MAX_DIFFICULTY}
+          </span>
+        </button>
         <PWAInstallButton compact />
         <button
           type="button"
@@ -64,7 +81,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </p>
 
           {/* Primary Actions */}
-          <div className="flex flex-col gap-2.5 pt-1 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="flex flex-col gap-2.5 pt-1 short-landscape:flex-row short-landscape:flex-wrap short-landscape:items-center sm:flex-row sm:flex-wrap sm:items-center">
             {savedGame ? (
               <>
                 <button
@@ -115,7 +132,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         {/* Right Info Card: Core Controls & Auto-Farm Loop */}
-        <div className="w-full md:max-w-sm border border-slate-700/90 bg-[#0F1419]/92 p-4 sm:p-5 shadow-2xl backdrop-blur-sm">
+        <div className="w-full short-landscape:max-w-[300px] md:max-w-sm border border-slate-700/90 bg-[#0F1419]/92 p-4 sm:p-5 short-landscape:p-3.5 shadow-2xl backdrop-blur-sm">
           <div className="mb-3 flex items-center gap-2 font-display text-base sm:text-lg font-extrabold tracking-wide text-amber-300 uppercase">
             <Sparkles className="h-4 w-4" />
             Điều Khiển Mobile &amp; PC

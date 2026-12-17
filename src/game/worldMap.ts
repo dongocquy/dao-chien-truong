@@ -28,10 +28,17 @@ export interface WorldProp {
   id: string;
   kind:
     | 'palm'
+    | 'oak'
     | 'sakura'
     | 'pine'
     | 'snow_pine'
     | 'bush'
+    | 'flower_patch'
+    | 'stump'
+    | 'rock_moss'
+    | 'rock_desert'
+    | 'rock_ice'
+    | 'rock_volcanic'
     | 'cactus'
     | 'ruin_pillar'
     | 'wreck'
@@ -263,6 +270,17 @@ export class EarthWorld {
       { id: 'base_cmd_tent', kind: 'tent_cmd', x: -5 * TILE_SIZE, y: -5 * TILE_SIZE, radius: 22, solid: true, seed: 2 },
       { id: 'base_forge_tent', kind: 'tent_forge', x: 6 * TILE_SIZE, y: -4 * TILE_SIZE, radius: 22, solid: true, seed: 3 },
       { id: 'base_med_tent', kind: 'tent_med', x: -7 * TILE_SIZE, y: 4 * TILE_SIZE, radius: 20, solid: true, seed: 4 },
+      // Natural camp perimeter accents (trees, mossy boulders, bushes & wildflowers)
+      { id: 'base_oak_nw', kind: 'oak', x: -11 * TILE_SIZE, y: -10 * TILE_SIZE, radius: 11, solid: true, seed: 11 },
+      { id: 'base_oak_ne', kind: 'oak', x: 11 * TILE_SIZE, y: -10 * TILE_SIZE, radius: 11, solid: true, seed: 17 },
+      { id: 'base_palm_se', kind: 'palm', x: 10 * TILE_SIZE, y: 10 * TILE_SIZE, radius: 10, solid: true, seed: 23 },
+      { id: 'base_pine_sw', kind: 'pine', x: -11 * TILE_SIZE, y: 10 * TILE_SIZE, radius: 10, solid: true, seed: 31 },
+      { id: 'base_rock_1', kind: 'rock_moss', x: 9 * TILE_SIZE, y: 6 * TILE_SIZE, radius: 12, solid: true, seed: 42 },
+      { id: 'base_rock_2', kind: 'rock_moss', x: -10 * TILE_SIZE, y: -2 * TILE_SIZE, radius: 11, solid: true, seed: 55 },
+      { id: 'base_bush_1', kind: 'bush', x: 4 * TILE_SIZE, y: 9 * TILE_SIZE, radius: 9, solid: false, seed: 63 },
+      { id: 'base_bush_2', kind: 'bush', x: -5 * TILE_SIZE, y: 10 * TILE_SIZE, radius: 9, solid: false, seed: 71 },
+      { id: 'base_flower_1', kind: 'flower_patch', x: 4 * TILE_SIZE, y: -9 * TILE_SIZE, radius: 6, solid: false, seed: 83 },
+      { id: 'base_flower_2', kind: 'flower_patch', x: -9 * TILE_SIZE, y: 7 * TILE_SIZE, radius: 6, solid: false, seed: 91 },
     ];
     this.worldAtlasCanvas = this.buildAtlasCanvas();
   }
@@ -288,7 +306,7 @@ export class EarthWorld {
         const t = computeTileAt(c, r);
         tiles[lr * CHUNK_SIZE + lc] = t;
 
-        // Deterministic sparse props on open walkable terrain
+        // Deterministic organic props on open walkable terrain
         if (
           (lc % 2 === 0 && lr % 2 === 0) &&
           !isSolidTile(t) &&
@@ -299,25 +317,77 @@ export class EarthWorld {
           !isNearAnyLandmark(c, r, 7)
         ) {
           const h = hashInt(c + 313, r - 577);
+          const jitterX = (hashInt(c - 91, r + 47) - 0.5) * 14;
+          const jitterY = (hashInt(c + 67, r - 131) - 0.5) * 14;
           const biome = getBiomeAtTile(c, r);
-          const wx = (c + 0.5) * TILE_SIZE;
-          const wy = (r + 0.5) * TILE_SIZE;
+          const wx = (c + 0.5) * TILE_SIZE + jitterX;
+          const wy = (r + 0.5) * TILE_SIZE + jitterY;
+          const seed = h * 100;
 
-          if ((biome === 'AMAZON' || biome === 'RED_RIVER') && h < 0.14) {
-            props.push({ id: `p_${c}_${r}`, kind: h < 0.085 ? 'palm' : 'bush', x: wx, y: wy, radius: 10, solid: h < 0.085, seed: h * 100 });
-          } else if (biome === 'SAKURA_VALLEY' && h < 0.13) {
-            props.push({ id: `p_${c}_${r}`, kind: h < 0.08 ? 'sakura' : 'bush', x: wx, y: wy, radius: 10, solid: h < 0.08, seed: h * 100 });
-          } else if (biome === 'EUROPE_PLAINS' && h < 0.12) {
-            props.push({ id: `p_${c}_${r}`, kind: h < 0.075 ? 'pine' : 'bush', x: wx, y: wy, radius: 10, solid: h < 0.075, seed: h * 100 });
-          } else if ((biome === 'SAHARA' || biome === 'GRAND_CANYON' || biome === 'SAVANNAH') && h < 0.095) {
-            const kind = h < 0.05 ? 'cactus' : h < 0.08 ? 'ruin_pillar' : 'wreck';
-            props.push({ id: `p_${c}_${r}`, kind, x: wx, y: wy, radius: kind === 'wreck' ? 15 : 10, solid: true, seed: h * 100 });
-          } else if ((biome === 'SIBERIA' || biome === 'HIMALAYA' || biome === 'ARCTIC_RIM' || biome === 'ANTARCTICA_RIM') && h < 0.11) {
-            props.push({ id: `p_${c}_${r}`, kind: 'snow_pine', x: wx, y: wy, radius: 10, solid: true, seed: h * 100 });
-          } else if ((biome === 'ANDES_VOLCANO' || biome === 'PACIFIC_RIM') && h < 0.08) {
-            props.push({ id: `p_${c}_${r}`, kind: h < 0.045 ? 'lava_vent' : 'wreck', x: wx, y: wy, radius: 12, solid: true, seed: h * 100 });
-          } else if ((biome === 'TOKYO_RUINS' || biome === 'MARIANA_RIM') && h < 0.065) {
-            props.push({ id: `p_${c}_${r}`, kind: h < 0.04 ? 'steel_pylon' : 'lamp', x: wx, y: wy, radius: 9, solid: true, seed: h * 100 });
+          if ((biome === 'AMAZON' || biome === 'RED_RIVER') && h < 0.22) {
+            if (h < 0.06) {
+              props.push({ id: `p_${c}_${r}`, kind: 'palm', x: wx, y: wy, radius: 10, solid: true, seed });
+            } else if (h < 0.105) {
+              props.push({ id: `p_${c}_${r}`, kind: 'oak', x: wx, y: wy, radius: 11, solid: true, seed });
+            } else if (h < 0.135) {
+              props.push({ id: `p_${c}_${r}`, kind: 'rock_moss', x: wx, y: wy, radius: 12, solid: true, seed });
+            } else if (h < 0.175) {
+              props.push({ id: `p_${c}_${r}`, kind: 'bush', x: wx, y: wy, radius: 9, solid: false, seed });
+            } else if (h < 0.195) {
+              props.push({ id: `p_${c}_${r}`, kind: 'stump', x: wx, y: wy, radius: 8, solid: false, seed });
+            } else {
+              props.push({ id: `p_${c}_${r}`, kind: 'flower_patch', x: wx, y: wy, radius: 6, solid: false, seed });
+            }
+          } else if (biome === 'SAKURA_VALLEY' && h < 0.21) {
+            if (h < 0.09) {
+              props.push({ id: `p_${c}_${r}`, kind: 'sakura', x: wx, y: wy, radius: 11, solid: true, seed });
+            } else if (h < 0.125) {
+              props.push({ id: `p_${c}_${r}`, kind: 'rock_moss', x: wx, y: wy, radius: 11, solid: true, seed });
+            } else if (h < 0.17) {
+              props.push({ id: `p_${c}_${r}`, kind: 'bush', x: wx, y: wy, radius: 9, solid: false, seed });
+            } else {
+              props.push({ id: `p_${c}_${r}`, kind: 'flower_patch', x: wx, y: wy, radius: 6, solid: false, seed });
+            }
+          } else if (biome === 'EUROPE_PLAINS' && h < 0.20) {
+            if (h < 0.06) {
+              props.push({ id: `p_${c}_${r}`, kind: 'pine', x: wx, y: wy, radius: 10, solid: true, seed });
+            } else if (h < 0.105) {
+              props.push({ id: `p_${c}_${r}`, kind: 'oak', x: wx, y: wy, radius: 11, solid: true, seed });
+            } else if (h < 0.135) {
+              props.push({ id: `p_${c}_${r}`, kind: 'rock_moss', x: wx, y: wy, radius: 12, solid: true, seed });
+            } else if (h < 0.17) {
+              props.push({ id: `p_${c}_${r}`, kind: 'bush', x: wx, y: wy, radius: 9, solid: false, seed });
+            } else if (h < 0.185) {
+              props.push({ id: `p_${c}_${r}`, kind: 'stump', x: wx, y: wy, radius: 8, solid: false, seed });
+            } else {
+              props.push({ id: `p_${c}_${r}`, kind: 'flower_patch', x: wx, y: wy, radius: 6, solid: false, seed });
+            }
+          } else if ((biome === 'SAHARA' || biome === 'GRAND_CANYON' || biome === 'SAVANNAH') && h < 0.145) {
+            if (h < 0.045) {
+              props.push({ id: `p_${c}_${r}`, kind: 'cactus', x: wx, y: wy, radius: 9, solid: true, seed });
+            } else if (h < 0.095) {
+              props.push({ id: `p_${c}_${r}`, kind: 'rock_desert', x: wx, y: wy, radius: 13, solid: true, seed });
+            } else if (h < 0.125) {
+              props.push({ id: `p_${c}_${r}`, kind: 'ruin_pillar', x: wx, y: wy, radius: 10, solid: true, seed });
+            } else {
+              props.push({ id: `p_${c}_${r}`, kind: 'wreck', x: wx, y: wy, radius: 15, solid: true, seed });
+            }
+          } else if ((biome === 'SIBERIA' || biome === 'HIMALAYA' || biome === 'ARCTIC_RIM' || biome === 'ANTARCTICA_RIM') && h < 0.17) {
+            if (h < 0.105) {
+              props.push({ id: `p_${c}_${r}`, kind: 'snow_pine', x: wx, y: wy, radius: 10, solid: true, seed });
+            } else {
+              props.push({ id: `p_${c}_${r}`, kind: 'rock_ice', x: wx, y: wy, radius: 12, solid: true, seed });
+            }
+          } else if ((biome === 'ANDES_VOLCANO' || biome === 'PACIFIC_RIM') && h < 0.13) {
+            if (h < 0.055) {
+              props.push({ id: `p_${c}_${r}`, kind: 'rock_volcanic', x: wx, y: wy, radius: 13, solid: true, seed });
+            } else if (h < 0.095) {
+              props.push({ id: `p_${c}_${r}`, kind: 'lava_vent', x: wx, y: wy, radius: 12, solid: true, seed });
+            } else {
+              props.push({ id: `p_${c}_${r}`, kind: 'wreck', x: wx, y: wy, radius: 15, solid: true, seed });
+            }
+          } else if ((biome === 'TOKYO_RUINS' || biome === 'MARIANA_RIM') && h < 0.075) {
+            props.push({ id: `p_${c}_${r}`, kind: h < 0.045 ? 'steel_pylon' : 'lamp', x: wx, y: wy, radius: 9, solid: true, seed });
           }
         }
       }

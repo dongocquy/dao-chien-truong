@@ -1,5 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { Maximize2, RotateCw } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
+import {
+  computeLogicalViewport,
+  LANDSCAPE_STAGE_RESIZE_EVENT,
+  LogicalViewport,
+} from '../game/viewport';
 
 export async function tryLockLandscape(requestFullscreen = false): Promise<void> {
   try {
@@ -17,80 +21,68 @@ export async function tryLockLandscape(requestFullscreen = false): Promise<void>
   }
 }
 
-interface LandscapeGuardProps {
-  onBlockingChange?: (blocked: boolean) => void;
+interface LandscapeStageProps {
+  children: React.ReactNode;
 }
 
-export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({ onBlockingChange }) => {
-  const [isMobilePortrait, setIsMobilePortrait] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+/**
+ * Wraps the entire app in a stage that automatically rotates 90° clockwise
+ * when a mobile device is held in portrait mode, displaying the full landscape
+ * game immediately without blocking the user with a "Rotate Phone" prompt.
+ */
+export const LandscapeStage: React.FC<LandscapeStageProps> = ({ children }) => {
+  const [vp, setVp] = useState<LogicalViewport>(() => computeLogicalViewport());
 
   useEffect(() => {
-    const evaluate = () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      const isCoarsePointer =
-        window.matchMedia('(pointer: coarse)').matches ||
-        'ontouchstart' in window ||
-        navigator.maxTouchPoints > 0;
-      const portrait = h > w && w < 820 && isCoarsePointer;
-      setIsMobilePortrait(portrait);
-      if (!portrait) {
-        setDismissed(false);
-      }
+    const update = () => {
+      setVp(computeLogicalViewport());
     };
-
-    evaluate();
-    window.addEventListener('resize', evaluate);
-    window.addEventListener('orientationchange', evaluate);
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    window.visualViewport?.addEventListener('resize', update);
     return () => {
-      window.removeEventListener('resize', evaluate);
-      window.removeEventListener('orientationchange', evaluate);
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+      window.visualViewport?.removeEventListener('resize', update);
     };
   }, []);
 
-  const blocking = isMobilePortrait && !dismissed;
+  useLayoutEffect(() => {
+    document.documentElement.dataset.forcedLandscape = vp.forcedLandscape ? 'true' : 'false';
+    window.dispatchEvent(new Event(LANDSCAPE_STAGE_RESIZE_EVENT));
+    return () => {
+      document.documentElement.dataset.forcedLandscape = 'false';
+    };
+  }, [vp.forcedLandscape, vp.width, vp.height]);
 
-  useEffect(() => {
-    onBlockingChange?.(blocking);
-  }, [blocking, onBlockingChange]);
-
-  if (!blocking) return null;
+  if (vp.forcedLandscape) {
+    return (
+      <div
+        data-forced-landscape="true"
+        className="bg-[#0F1419]"
+        style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: `${vp.width}px`,
+          height: `${vp.height}px`,
+          transformOrigin: 'top left',
+          transform: `translate3d(${vp.physicalWidth}px, 0, 0) rotate(90deg)`,
+          overflow: 'hidden',
+        }}
+      >
+        {children}
+      </div>
+    );
+  }
 
   return (
-    <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-[#0F1419]/96 p-6 text-center text-slate-100 backdrop-blur-md">
-      <div className="flex h-20 w-20 items-center justify-center border-2 border-amber-500/70 bg-amber-950/30 text-amber-400">
-        <RotateCw className="h-10 w-10" />
-      </div>
-
-      <h2 className="mt-5 font-display text-3xl font-extrabold tracking-wide text-white uppercase">
-        Xoay Ngang Điện Thoại
-      </h2>
-
-      <p className="mt-2 max-w-xs text-sm leading-relaxed text-slate-300">
-        Red Falcon được tối ưu cho màn hình ngang để anh có tầm nhìn chiến trường rộng nhất và điều khiển Joystick thoải mái bằng hai ngón cái.
-      </p>
-
-      <div className="mt-6 flex w-full max-w-xs flex-col gap-2.5">
-        <button
-          type="button"
-          onClick={() => {
-            void tryLockLandscape(true);
-          }}
-          className="flex items-center justify-center gap-2 whitespace-nowrap border border-red-500 bg-red-600 px-5 py-3 font-display text-base font-extrabold tracking-wide text-white uppercase hover:bg-red-500 cursor-pointer"
-        >
-          <Maximize2 className="h-4 w-4" />
-          Xoay Ngang &amp; Toàn Màn Hình
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setDismissed(true)}
-          className="border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200 cursor-pointer"
-        >
-          Tạm bỏ qua
-        </button>
-      </div>
+    <div
+      data-forced-landscape="false"
+      className="fixed inset-0 overflow-hidden bg-[#0F1419]"
+    >
+      {children}
     </div>
   );
 };

@@ -178,6 +178,32 @@ class RetroSoundEngine {
     }
   }
 
+  public playLightning(): void {
+    this.playTone(1600, 480, 0.08, 'sawtooth', 0.055);
+    this.playTone(1100, 1900, 0.06, 'square', 0.04, 0.03);
+  }
+
+  public playOverdrive(): void {
+    this.playTone(220, 880, 0.28, 'sawtooth', 0.14);
+    this.playTone(440, 1320, 0.25, 'square', 0.1, 0.12);
+    this.playNoise(0.4, 1500, 0.14, 0.18);
+  }
+
+  public playAirdrop(): void {
+    this.playTone(660, 880, 0.12, 'triangle', 0.09);
+    this.playTone(880, 1100, 0.16, 'triangle', 0.09, 0.12);
+  }
+
+  public playShieldPulse(): void {
+    this.playTone(480, 960, 0.18, 'sine', 0.08);
+    this.playTone(720, 1280, 0.15, 'triangle', 0.06, 0.05);
+  }
+
+  public playDogPounce(): void {
+    this.playTone(340, 140, 0.12, 'sawtooth', 0.09);
+    this.playTone(580, 920, 0.14, 'triangle', 0.07, 0.05);
+  }
+
   public playUiClick(): void {
     this.playTone(620, 480, 0.04, 'square', 0.05);
   }
