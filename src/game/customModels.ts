@@ -110,6 +110,29 @@ function prepareLoadedScene(scene: THREE.Group): LoadedGlbTemplate {
   };
 }
 
+export function isLikelyWebPageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/api/assets/')) return false;
+  try {
+    const parsed = new URL(trimmed, window.location.origin);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (
+      (host.includes('tripo3d.ai') || host.includes('tripo3d.com')) &&
+      (path.includes('/3d-model/') || path.includes('/app/') || !path.endsWith('.glb'))
+    ) {
+      return true;
+    }
+    if (host.includes('sketchfab.com') && path.includes('/3d-models/')) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 class GlbAssetRegistry {
   private readonly loader = new GLTFLoader();
   private readonly cache = new Map<string, LoadedGlbTemplate>();
@@ -147,6 +170,10 @@ class GlbAssetRegistry {
 
   public ensureLoaded(url: string): Promise<LoadedGlbTemplate | null> {
     if (!url) return Promise.resolve(null);
+    if (isLikelyWebPageUrl(url)) {
+      this.failed.add(url);
+      return Promise.resolve(null);
+    }
     const cached = this.cache.get(url);
     if (cached) return Promise.resolve(cached);
     if (this.failed.has(url)) return Promise.resolve(null);
@@ -154,33 +181,54 @@ class GlbAssetRegistry {
     const existing = this.pending.get(url);
     if (existing) return existing;
 
-    const promise = new Promise<LoadedGlbTemplate | null>((resolve) => {
-      this.loader.load(
-        url,
-        (gltf) => {
-          const tpl = prepareLoadedScene(gltf.scene);
-          tpl.url = url;
-          tpl.animations = gltf.animations ?? [];
-          this.cache.set(url, tpl);
-          this.pending.delete(url);
-          for (const listener of this.listeners) {
-            try {
-              listener();
-            } catch {
-              // ignore listener errors
-            }
-          }
-          resolve(tpl);
-        },
-        undefined,
-        (err) => {
-          console.warn(`[CustomModels] Failed to load GLB "${url}":`, err);
-          this.failed.add(url);
-          this.pending.delete(url);
-          resolve(null);
+    const promise = (async (): Promise<LoadedGlbTemplate | null> => {
+      try {
+        const res = await fetch(url, {
+          method: 'GET',
+          credentials: url.startsWith('/') ? 'same-origin' : 'omit',
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
         }
-      );
-    });
+        const buffer = await res.arrayBuffer();
+        const head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
+        const isGlb =
+          buffer.byteLength >= 12 &&
+          head[0] === 0x67 &&
+          head[1] === 0x6c &&
+          head[2] === 0x54 &&
+          head[3] === 0x46;
+        const isGltfJson = buffer.byteLength >= 2 && head[0] === 0x7b; // '{'
+        if (!isGlb && !isGltfJson) {
+          throw new Error('Response is not a valid GLB/glTF binary');
+        }
+
+        const gltf = await new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>(
+          (resolve, reject) => {
+            this.loader.parse(buffer, '', resolve, reject);
+          }
+        );
+
+        const tpl = prepareLoadedScene(gltf.scene);
+        tpl.url = url;
+        tpl.animations = gltf.animations ?? [];
+        this.cache.set(url, tpl);
+        this.pending.delete(url);
+        for (const listener of this.listeners) {
+          try {
+            listener();
+          } catch {
+            // ignore listener errors
+          }
+        }
+        return tpl;
+      } catch (err) {
+        console.warn(`[CustomModels] Failed to load GLB "${url}":`, err);
+        this.failed.add(url);
+        this.pending.delete(url);
+        return null;
+      }
+    })();
 
     this.pending.set(url, promise);
     return promise;

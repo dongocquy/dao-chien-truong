@@ -63,6 +63,11 @@ const SCHEMA_STATEMENTS = [
     PRIMARY KEY (asset_id, chunk_index),
     FOREIGN KEY (asset_id) REFERENCES model_assets(id) ON DELETE CASCADE
   )`,
+  `CREATE TABLE IF NOT EXISTS server_secrets (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
 ];
 
 export async function ensureSchema(db: D1Database): Promise<void> {
@@ -325,7 +330,51 @@ export async function clearAllAdminSessions(db: D1Database): Promise<void> {
   await db.prepare('DELETE FROM admin_sessions').run();
 }
 
-const MODEL_CHUNK_BYTES = 512 * 1024; // 512 KB per row (safe under D1 1 MB row cap)
+export async function getOrCreateServerSecret(db: D1Database, key: string): Promise<string> {
+  await ensureSchema(db);
+  const existing = await db
+    .prepare('SELECT value FROM server_secrets WHERE key = ?')
+    .bind(key)
+    .first<{ value: string }>();
+  if (existing?.value && existing.value.length >= 16) {
+    return existing.value;
+  }
+
+  const generated = randomHex(32);
+  const now = new Date().toISOString();
+  await db
+    .prepare('INSERT OR IGNORE INTO server_secrets (key, value, created_at) VALUES (?, ?, ?)')
+    .bind(key, generated, now)
+    .run();
+
+  const persisted = await db
+    .prepare('SELECT value FROM server_secrets WHERE key = ?')
+    .bind(key)
+    .first<{ value: string }>();
+  return persisted?.value && persisted.value.length >= 16 ? persisted.value : generated;
+}
+
+const MODEL_CHUNK_BYTES = 256 * 1024; // 256 KB raw (~341 KB base64 per row, well under D1 row cap)
+const MODEL_READ_BATCH_CHUNKS = 6; // Read 6 chunks (~1.5 MB raw) per D1 query to stay well under wire limits
+
+function encodeChunkBase64(bytes: Uint8Array): string {
+  const step = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += step) {
+    const sub = bytes.subarray(i, Math.min(bytes.byteLength, i + step));
+    binary += String.fromCharCode(...sub);
+  }
+  return `b64:${btoa(binary)}`;
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
 
 interface ModelAssetRow {
   id: string;
@@ -373,14 +422,26 @@ export async function saveModelAsset(
     )
     .run();
 
-  for (let i = 0; i < chunkCount; i++) {
-    const start = i * MODEL_CHUNK_BYTES;
-    const end = Math.min(byteSize, start + MODEL_CHUNK_BYTES);
-    const slice = input.bytes.slice(start, end);
-    await db
-      .prepare('INSERT INTO model_asset_chunks (asset_id, chunk_index, data) VALUES (?, ?, ?)')
-      .bind(id, i, slice)
-      .run();
+  try {
+    for (let i = 0; i < chunkCount; i++) {
+      const start = i * MODEL_CHUNK_BYTES;
+      const end = Math.min(byteSize, start + MODEL_CHUNK_BYTES);
+      const slice = input.bytes.subarray(start, end);
+      const encoded = encodeChunkBase64(slice);
+      await db
+        .prepare('INSERT INTO model_asset_chunks (asset_id, chunk_index, data) VALUES (?, ?, ?)')
+        .bind(id, i, encoded)
+        .run();
+    }
+  } catch (err) {
+    // Clean up partial chunks & metadata so corrupted/truncated GLBs are never served
+    try {
+      await db.prepare('DELETE FROM model_asset_chunks WHERE asset_id = ?').bind(id).run();
+      await db.prepare('DELETE FROM model_assets WHERE id = ?').bind(id).run();
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
   }
 
   return {
@@ -416,6 +477,12 @@ export async function listModelAssets(db: D1Database): Promise<StoredModelAssetS
 }
 
 function toUint8ArrayChunk(val: unknown): Uint8Array {
+  if (typeof val === 'string') {
+    if (val.startsWith('b64:')) {
+      return decodeBase64ToBytes(val.slice(4));
+    }
+    return decodeBase64ToBytes(val);
+  }
   if (val instanceof Uint8Array) return val;
   if (val instanceof ArrayBuffer) return new Uint8Array(val);
   if (Array.isArray(val)) return new Uint8Array(val as number[]);
@@ -432,19 +499,34 @@ export async function getModelAssetBinary(
 ): Promise<{ bytes: Uint8Array; mimeType: string; name: string } | null> {
   await ensureSchema(db);
   const meta = await db
-    .prepare('SELECT id, name, mime_type, byte_size FROM model_assets WHERE id = ?')
+    .prepare('SELECT id, name, mime_type, byte_size, chunk_count FROM model_assets WHERE id = ?')
     .bind(id)
-    .first<Pick<ModelAssetRow, 'id' | 'name' | 'mime_type' | 'byte_size'>>();
+    .first<Pick<ModelAssetRow, 'id' | 'name' | 'mime_type' | 'byte_size' | 'chunk_count'>>();
 
   if (!meta) return null;
 
-  const chunksRes = await db
-    .prepare('SELECT chunk_index, data FROM model_asset_chunks WHERE asset_id = ? ORDER BY chunk_index ASC')
-    .bind(id)
-    .all<{ chunk_index: number; data: unknown }>();
+  const expectedChunks = Math.max(1, Number(meta.chunk_count) || 1);
+  const expectedSize = Number(meta.byte_size) || 0;
+  const chunks: Uint8Array[] = [];
 
-  const chunks = (chunksRes.results ?? []).map((r) => toUint8ArrayChunk(r.data));
+  for (let startIdx = 0; startIdx < expectedChunks; startIdx += MODEL_READ_BATCH_CHUNKS) {
+    const endIdx = startIdx + MODEL_READ_BATCH_CHUNKS;
+    const chunksRes = await db
+      .prepare(
+        'SELECT chunk_index, data FROM model_asset_chunks WHERE asset_id = ? AND chunk_index >= ? AND chunk_index < ? ORDER BY chunk_index ASC'
+      )
+      .bind(id, startIdx, endIdx)
+      .all<{ chunk_index: number; data: unknown }>();
+    for (const row of chunksRes.results ?? []) {
+      chunks.push(toUint8ArrayChunk(row.data));
+    }
+  }
+
   const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+  if (totalLen === 0 || (expectedSize > 0 && totalLen !== expectedSize)) {
+    return null;
+  }
+
   const merged = new Uint8Array(totalLen);
   let offset = 0;
   for (const chunk of chunks) {

@@ -25,7 +25,7 @@ import {
   StoredModelAssetSummary,
   SystemConfig,
 } from '../../shared/systemConfig';
-import { MotionState } from '../game/customModels';
+import { isLikelyWebPageUrl, MotionState } from '../game/customModels';
 import {
   deleteModelAssetApi,
   fetchModelAssets,
@@ -753,6 +753,12 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                   />
                 </label>
               </div>
+
+              {isLikelyWebPageUrl(slotConfig.modelUrl) && (
+                <div className="border border-amber-500/50 bg-amber-950/40 px-3 py-2 text-xs leading-relaxed text-amber-200">
+                  Link anh vừa dán là <strong>trang xem 3D trên web Tripo Studio</strong> (không phải file <code className="font-mono">.glb</code> trực tiếp nên trình duyệt sẽ chặn CORS). Anh hãy mở link đó trên Tripo Studio → bấm <strong>Export → GLB</strong> để tải file về máy, sau đó bấm nút xanh <strong>Upload Model chính (.glb)</strong> ở trên.
+                </div>
+              )}
 
               {/* Optional Separate Tripo Motion GLB Uploads (Walk / Run / Attack) */}
               {selectedMeta.supportsRig && (

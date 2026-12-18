@@ -5,7 +5,6 @@ import {
   generateSessionToken,
   hashPassword,
   hmacSignHex,
-  randomHex,
   sha256Hex,
   verifyHmacHex,
   verifyPassword,
@@ -19,6 +18,7 @@ import {
   findActiveAdminSession,
   getAdminCredential,
   getModelAssetBinary,
+  getOrCreateServerSecret,
   getSystemConfigEnvelope,
   listAuditLogs,
   listModelAssets,
@@ -39,22 +39,22 @@ import {
 import { WorkerBindings } from './types';
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
-let ephemeralSessionSecret: string | null = null;
+let cachedDbSessionSecret: string | null = null;
 
 interface AppVariables {
   adminActor: string;
   sessionTokenHash: string;
 }
 
-function getSessionSecret(env: WorkerBindings): string {
+async function getSessionSecret(env: WorkerBindings): Promise<string> {
   const configured = env.SESSION_SECRET?.trim();
   if (configured && configured.length >= 16) {
     return configured;
   }
-  if (!ephemeralSessionSecret) {
-    ephemeralSessionSecret = randomHex(32);
+  if (!cachedDbSessionSecret) {
+    cachedDbSessionSecret = await getOrCreateServerSecret(env.DB, 'session_secret');
   }
-  return ephemeralSessionSecret;
+  return cachedDbSessionSecret;
 }
 
 function getEnvAdminPassword(env: WorkerBindings): string | null {
@@ -67,7 +67,8 @@ async function issueSignedSessionToken(
   actor: string
 ): Promise<{ token: string; expiresAt: number }> {
   const rawToken = generateSessionToken();
-  const sig = await hmacSignHex(rawToken, getSessionSecret(env));
+  const secret = await getSessionSecret(env);
+  const sig = await hmacSignHex(rawToken, secret);
   const fullToken = `${rawToken}.${sig}`;
   const tokenHash = await sha256Hex(rawToken);
   const expiresAt = Date.now() + SESSION_TTL_MS;
@@ -88,7 +89,8 @@ async function verifyBearerSession(
   const sig = fullToken.slice(dotIdx + 1);
   if (!rawToken || !sig) return null;
 
-  const sigValid = await verifyHmacHex(rawToken, sig, getSessionSecret(env));
+  const secret = await getSessionSecret(env);
+  const sigValid = await verifyHmacHex(rawToken, sig, secret);
   if (!sigValid) return null;
 
   const tokenHash = await sha256Hex(rawToken);

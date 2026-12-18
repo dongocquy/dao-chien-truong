@@ -3,7 +3,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ModelSlotConfig, ModelSlotId } from '../../shared/systemConfig';
-import { CustomModelInstance, customModelRegistry, MotionState } from '../game/customModels';
+import {
+  CustomModelInstance,
+  customModelRegistry,
+  isLikelyWebPageUrl,
+  MotionState,
+} from '../game/customModels';
 
 interface ModelPreview3DProps {
   slotId: ModelSlotId;
@@ -246,8 +251,10 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
         </div>
       )}
       {status === 'error' && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-red-950/80 px-4 text-center text-xs text-red-200">
-          Không thể tải file .glb từ đường dẫn này. Hãy kiểm tra URL hoặc upload lại file .glb.
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-red-950/85 px-4 text-center text-xs leading-relaxed text-red-100">
+          {isLikelyWebPageUrl(config.modelUrl)
+            ? 'Đây là link trang web Tripo Studio, không phải file .glb. Hãy mở link đó -> Export GLB về máy rồi bấm "Upload Model chính (.glb)".'
+            : 'Không thể tải file .glb từ đường dẫn này. Hãy kiểm tra URL hoặc upload lại file .glb.'}
         </div>
       )}
     </div>
