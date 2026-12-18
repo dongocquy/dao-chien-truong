@@ -1,4 +1,39 @@
+import {
+  createDefaultModelSlot,
+  createDefaultModelSlots,
+  MODEL_SLOT_CATALOG,
+  ModelSlotConfig,
+  ModelSlotId,
+} from './modelSlots';
+
+export type { ModelSlotCategory, ModelSlotConfig, ModelSlotId, ModelSlotMeta, StoredModelAssetSummary } from './modelSlots';
+export { createDefaultModelSlot, createDefaultModelSlots, MODEL_SLOT_CATALOG, MODEL_SLOT_MAP } from './modelSlots';
+
 export type WeaponKey = 'R' | 'S' | 'M' | 'L';
+
+export type DungeonThemeId =
+  | 'stone_cave'
+  | 'crystal_cavern'
+  | 'crimson_bunker'
+  | 'frost_sanctum'
+  | 'magma_core';
+
+export type DungeonRewardRarity = 'rare' | 'epic' | 'legendary' | 'mythic';
+
+export interface DungeonConfigItem {
+  id: string;
+  name: string;
+  subtitle: string;
+  theme: DungeonThemeId;
+  recommendedLevel: number;
+  rooms: number;
+  enemiesPerRoom: number;
+  difficultyBonus: number;
+  scrapBonusMult: number;
+  guaranteedRarity: DungeonRewardRarity;
+  portalTileX: number;
+  portalTileY: number;
+}
 
 export interface WeaponBalanceConfig {
   unlockCost: number;
@@ -74,6 +109,16 @@ export interface SystemConfig {
     weaponUnlockCostMult: number;
   };
   weapons: Record<WeaponKey, WeaponBalanceConfig>;
+  dungeons: {
+    overworldPatrolDensity: number;
+    dungeonLootMult: number;
+    dungeonBossHpMult: number;
+    dungeonBossDamageMult: number;
+    items: DungeonConfigItem[];
+  };
+  models3d: {
+    slots: Record<ModelSlotId, ModelSlotConfig>;
+  };
 }
 
 export interface SystemConfigEnvelope {
@@ -207,6 +252,87 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
       range: 640,
     },
   },
+  dungeons: {
+    overworldPatrolDensity: 0.22,
+    dungeonLootMult: 2.2,
+    dungeonBossHpMult: 1.25,
+    dungeonBossDamageMult: 1.15,
+    items: [
+      {
+        id: 'dg_stone_hollow',
+        name: 'Hang Đá Hoang Sơ',
+        subtitle: 'Bí Cảnh Tân Thủ · Cửa Đông Căn Cứ',
+        theme: 'stone_cave',
+        recommendedLevel: 1,
+        rooms: 3,
+        enemiesPerRoom: 5,
+        difficultyBonus: 0,
+        scrapBonusMult: 1.8,
+        guaranteedRarity: 'rare',
+        portalTileX: 20,
+        portalTileY: 12,
+      },
+      {
+        id: 'dg_crystal_cavern',
+        name: 'Động Tinh Thể Đột Biến',
+        subtitle: 'Bí Cảnh Rừng Rậm · Quái Đột Biến',
+        theme: 'crystal_cavern',
+        recommendedLevel: 14,
+        rooms: 3,
+        enemiesPerRoom: 6,
+        difficultyBonus: 6,
+        scrapBonusMult: 2.1,
+        guaranteedRarity: 'epic',
+        portalTileX: -28,
+        portalTileY: 22,
+      },
+      {
+        id: 'dg_crimson_bunker',
+        name: 'Hầm Căn Cứ Red Falcon',
+        subtitle: 'Bí Cảnh Ngầm · Cơ Giáp & Tháp Pháo',
+        theme: 'crimson_bunker',
+        recommendedLevel: 32,
+        rooms: 4,
+        enemiesPerRoom: 7,
+        difficultyBonus: 12,
+        scrapBonusMult: 2.5,
+        guaranteedRarity: 'epic',
+        portalTileX: 46,
+        portalTileY: -22,
+      },
+      {
+        id: 'dg_frost_sanctum',
+        name: 'Thánh Địa Băng Hà Cổ',
+        subtitle: 'Bí Cảnh Băng Tuyết · Người Băng Khổng Lồ',
+        theme: 'frost_sanctum',
+        recommendedLevel: 55,
+        rooms: 4,
+        enemiesPerRoom: 8,
+        difficultyBonus: 18,
+        scrapBonusMult: 2.9,
+        guaranteedRarity: 'legendary',
+        portalTileX: -26,
+        portalTileY: -48,
+      },
+      {
+        id: 'dg_magma_core',
+        name: 'Hầm Lõi Nham Thạch',
+        subtitle: 'Bí Cảnh Cực Hạn · Chúa Tể Địa Tâm',
+        theme: 'magma_core',
+        recommendedLevel: 80,
+        rooms: 4,
+        enemiesPerRoom: 9,
+        difficultyBonus: 25,
+        scrapBonusMult: 3.5,
+        guaranteedRarity: 'mythic',
+        portalTileX: 54,
+        portalTileY: 50,
+      },
+    ],
+  },
+  models3d: {
+    slots: createDefaultModelSlots(),
+  },
 };
 
 export function cloneDefaultSystemConfig(): SystemConfig {
@@ -230,6 +356,36 @@ function sanitizeText(val: unknown, fallback: string, maxLen: number): string {
   return val.trim().slice(0, maxLen);
 }
 
+function sanitizeModelUrl(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim().slice(0, 1024);
+  if (!trimmed) return '';
+  if (/^\/api\/assets\/[a-zA-Z0-9_-]{4,64}$/.test(trimmed)) return trimmed;
+  if (/^\/models\/[a-zA-Z0-9._/-]{1,120}\.(glb|gltf)$/i.test(trimmed) && !trimmed.includes('..')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 function asRecord(val: unknown): Record<string, unknown> {
   return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : {};
 }
@@ -242,6 +398,8 @@ export function sanitizeSystemConfig(raw: unknown): SystemConfig {
   const e = asRecord(root.economy);
   const w = asRecord(root.world);
   const weapRoot = asRecord(root.weapons);
+  const dgRoot = asRecord(root.dungeons);
+  const m3dRoot = asRecord(asRecord(root.models3d).slots);
 
   const def = DEFAULT_SYSTEM_CONFIG;
 
@@ -494,6 +652,96 @@ export function sanitizeSystemConfig(raw: unknown): SystemConfig {
       M: sanitizeWeapon('M'),
       L: sanitizeWeapon('L'),
     },
+    dungeons: {
+      overworldPatrolDensity: clampNum(
+        dgRoot.overworldPatrolDensity,
+        0,
+        1.0,
+        def.dungeons.overworldPatrolDensity,
+        2
+      ),
+      dungeonLootMult: clampNum(dgRoot.dungeonLootMult, 1.0, 6.0, def.dungeons.dungeonLootMult, 2),
+      dungeonBossHpMult: clampNum(
+        dgRoot.dungeonBossHpMult,
+        0.5,
+        5.0,
+        def.dungeons.dungeonBossHpMult,
+        2
+      ),
+      dungeonBossDamageMult: clampNum(
+        dgRoot.dungeonBossDamageMult,
+        0.5,
+        4.0,
+        def.dungeons.dungeonBossDamageMult,
+        2
+      ),
+      items: (() => {
+        const rawItems = Array.isArray(dgRoot.items) ? dgRoot.items : def.dungeons.items;
+        const validThemes: DungeonThemeId[] = [
+          'stone_cave',
+          'crystal_cavern',
+          'crimson_bunker',
+          'frost_sanctum',
+          'magma_core',
+        ];
+        const validRarities: DungeonRewardRarity[] = ['rare', 'epic', 'legendary', 'mythic'];
+        const sanitized: DungeonConfigItem[] = [];
+        for (let i = 0; i < Math.min(12, rawItems.length); i++) {
+          const src = asRecord(rawItems[i]);
+          const fallback = def.dungeons.items[i] ?? def.dungeons.items[0];
+          const id =
+            sanitizeText(src.id, fallback.id, 36).replace(/[^a-zA-Z0-9_-]/g, '') ||
+            `dg_custom_${i + 1}`;
+          const themeRaw = src.theme as DungeonThemeId;
+          const rarityRaw = src.guaranteedRarity as DungeonRewardRarity;
+          sanitized.push({
+            id,
+            name: sanitizeText(src.name, fallback.name, 48) || fallback.name,
+            subtitle: sanitizeText(src.subtitle, fallback.subtitle, 72) || fallback.subtitle,
+            theme: validThemes.includes(themeRaw) ? themeRaw : fallback.theme,
+            recommendedLevel: clampInt(src.recommendedLevel, 1, 200, fallback.recommendedLevel),
+            rooms: clampInt(src.rooms, 1, 8, fallback.rooms),
+            enemiesPerRoom: clampInt(src.enemiesPerRoom, 2, 18, fallback.enemiesPerRoom),
+            difficultyBonus: clampInt(src.difficultyBonus, 0, 100, fallback.difficultyBonus),
+            scrapBonusMult: clampNum(src.scrapBonusMult, 1.0, 10.0, fallback.scrapBonusMult, 2),
+            guaranteedRarity: validRarities.includes(rarityRaw)
+              ? rarityRaw
+              : fallback.guaranteedRarity,
+            portalTileX: clampInt(src.portalTileX, -1400, 1400, fallback.portalTileX),
+            portalTileY: clampInt(src.portalTileY, -1400, 1400, fallback.portalTileY),
+          });
+        }
+        return sanitized.length > 0 ? sanitized : def.dungeons.items.map((d) => ({ ...d }));
+      })(),
+    },
+    models3d: {
+      slots: (() => {
+        const result = {} as Record<ModelSlotId, ModelSlotConfig>;
+        for (const meta of MODEL_SLOT_CATALOG) {
+          const fallback = createDefaultModelSlot(meta.id);
+          const src = asRecord(m3dRoot[meta.id]);
+          const modelUrl = sanitizeModelUrl(src.modelUrl);
+          result[meta.id] = {
+            enabled: Boolean(src.enabled) && modelUrl.length > 0,
+            modelUrl,
+            walkAnimUrl: sanitizeModelUrl(src.walkAnimUrl),
+            runAnimUrl: sanitizeModelUrl(src.runAnimUrl),
+            attackAnimUrl: sanitizeModelUrl(src.attackAnimUrl),
+            targetHeight: clampNum(src.targetHeight, 0.3, 14.0, fallback.targetHeight, 2),
+            scale: clampNum(src.scale, 0.2, 5.0, fallback.scale, 2),
+            yOffset: clampNum(src.yOffset, -2.5, 4.0, fallback.yOffset, 2),
+            rotationYDeg: clampInt(src.rotationYDeg, -180, 180, fallback.rotationYDeg),
+            idleClip: sanitizeText(src.idleClip, '', 96),
+            walkClip: sanitizeText(src.walkClip, '', 96),
+            runClip: sanitizeText(src.runClip, '', 96),
+            attackClip: sanitizeText(src.attackClip, '', 96),
+            assetName: sanitizeText(src.assetName, '', 80),
+            tripoTaskId: sanitizeText(src.tripoTaskId, '', 80).replace(/[^a-zA-Z0-9_-]/g, ''),
+          };
+        }
+        return result;
+      })(),
+    },
   };
 }
 
@@ -581,6 +829,12 @@ export function summarizeConfigDiff(prev: SystemConfig, next: SystemConfig): str
   }
   if (JSON.stringify(prev.weapons) !== JSON.stringify(next.weapons)) {
     changes.push('Cập nhật chỉ số Vũ khí');
+  }
+  if (JSON.stringify(prev.dungeons) !== JSON.stringify(next.dungeons)) {
+    changes.push('Cập nhật Bí Cảnh (Hang Động)');
+  }
+  if (JSON.stringify(prev.models3d) !== JSON.stringify(next.models3d)) {
+    changes.push('Cập nhật kho mô hình 3D (Tripo/GLB)');
   }
   if (
     prev.general.gameTitle !== next.general.gameTitle ||

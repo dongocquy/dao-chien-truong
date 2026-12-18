@@ -15,14 +15,27 @@ import {
   clearAllAdminSessions,
   createAdminSession,
   deleteAdminSession,
+  deleteModelAsset,
   findActiveAdminSession,
   getAdminCredential,
+  getModelAssetBinary,
   getSystemConfigEnvelope,
   listAuditLogs,
+  listModelAssets,
   restoreConfigFromAudit,
+  saveModelAsset,
   saveSystemConfig,
   updateAdminCredential,
 } from './db';
+import {
+  downloadTripoTaskGlb,
+  isValidGlbBinary,
+  isValidTaskId,
+  tripoGetTaskStatus,
+  tripoRetargetAnimations,
+  tripoRigModel,
+  tripoTextToModel,
+} from './tripo';
 import { WorkerBindings } from './types';
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
@@ -91,7 +104,9 @@ export function createApiApp() {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
-    c.header('Cache-Control', 'no-store');
+    if (!c.res.headers.has('Cache-Control')) {
+      c.header('Cache-Control', 'no-store');
+    }
   });
 
   app.get('/health', (c) => {
@@ -103,6 +118,29 @@ export function createApiApp() {
     const envelope = await getSystemConfigEnvelope(c.env.DB);
     c.header('Cache-Control', 'no-cache');
     return c.json(envelope);
+  });
+
+  // Public binary serving for stored 3D GLB models
+  app.get('/assets/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) {
+      return c.json({ error: 'ID mô hình không hợp lệ.' }, 400);
+    }
+    const asset = await getModelAssetBinary(c.env.DB, id);
+    if (!asset) {
+      return c.json({ error: 'Không tìm thấy mô hình 3D.' }, 404);
+    }
+    const bodyCopy = new Uint8Array(asset.bytes.byteLength);
+    bodyCopy.set(asset.bytes);
+    return new Response(bodyCopy.buffer, {
+      status: 200,
+      headers: {
+        'Content-Type': asset.mimeType || 'model/gltf-binary',
+        'Content-Length': String(bodyCopy.byteLength),
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
   });
 
   // Admin auth status check (also checks if caller's Bearer token is currently valid)
@@ -323,6 +361,244 @@ export function createApiApp() {
       return c.json({ error: 'Không tìm thấy bản ghi lịch sử tương ứng.' }, 404);
     }
     return c.json(restored);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3D Model Asset Library (Local GLB upload + D1 chunked storage)
+  // ---------------------------------------------------------------------------
+  app.get('/admin/assets', async (c) => {
+    const assets = await listModelAssets(c.env.DB);
+    return c.json({ assets });
+  });
+
+  app.post('/admin/assets/upload', async (c) => {
+    const contentType = (c.req.header('Content-Type') ?? '').toLowerCase();
+    let bytes: Uint8Array | null = null;
+    let fileName = 'custom-model.glb';
+
+    if (contentType.includes('multipart/form-data')) {
+      try {
+        const form = await c.req.formData();
+        const fileEntry = form.get('file');
+        const customName = form.get('name');
+        if (!(fileEntry instanceof File)) {
+          return c.json({ error: 'Vui lòng chọn file .glb hợp lệ để tải lên.' }, 400);
+        }
+        bytes = new Uint8Array(await fileEntry.arrayBuffer());
+        fileName =
+          typeof customName === 'string' && customName.trim().length > 0
+            ? customName.trim()
+            : fileEntry.name || fileName;
+      } catch {
+        return c.json({ error: 'Không thể đọc dữ liệu file tải lên.' }, 400);
+      }
+    } else {
+      const rawBuf = await c.req.arrayBuffer();
+      bytes = new Uint8Array(rawBuf);
+      const headerName = c.req.header('X-Model-Name');
+      if (headerName) {
+        try {
+          fileName = decodeURIComponent(headerName).trim() || fileName;
+        } catch {
+          fileName = headerName.trim() || fileName;
+        }
+      }
+    }
+
+    if (!bytes || bytes.byteLength < 12) {
+      return c.json({ error: 'File rỗng hoặc không hợp lệ.' }, 400);
+    }
+    if (bytes.byteLength > 20 * 1024 * 1024) {
+      return c.json({ error: 'File GLB vượt quá giới hạn tối đa 20 MB.' }, 413);
+    }
+    if (!isValidGlbBinary(bytes)) {
+      return c.json(
+        { error: 'Chỉ hỗ trợ file nhị phân GLB (.glb chuẩn glTF 2.0). Hãy xuất dạng GLB từ Tripo Studio.' },
+        400
+      );
+    }
+
+    const saved = await saveModelAsset(c.env.DB, {
+      name: fileName,
+      source: 'local',
+      bytes,
+      actor: c.get('adminActor'),
+    });
+    return c.json({ ok: true, asset: saved }, 201);
+  });
+
+  app.delete('/admin/assets/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) {
+      return c.json({ error: 'ID mô hình không hợp lệ.' }, 400);
+    }
+    const deleted = await deleteModelAsset(c.env.DB, id);
+    if (!deleted) {
+      return c.json({ error: 'Không tìm thấy mô hình cần xoá.' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Tripo3D v3 REST API Proxy (server-side TRIPO_API_KEY only)
+  // ---------------------------------------------------------------------------
+  const getTripoKey = (env: WorkerBindings): string | null => {
+    const k = env.TRIPO_API_KEY?.trim();
+    return k && k.length > 0 ? k : null;
+  };
+
+  app.get('/admin/tripo/status', (c) => {
+    return c.json({ configured: Boolean(getTripoKey(c.env)) });
+  });
+
+  app.post('/admin/tripo/generate', async (c) => {
+    const apiKey = getTripoKey(c.env);
+    if (!apiKey) {
+      return c.json(
+        { error: 'Chưa cấu hình TRIPO_API_KEY trên máy chủ (Settings -> Secrets hoặc wrangler secret put TRIPO_API_KEY).' },
+        503
+      );
+    }
+    let body: { prompt?: unknown; modelVersion?: unknown } = {};
+    try {
+      body = (await c.req.json()) as { prompt?: unknown; modelVersion?: unknown };
+    } catch {
+      return c.json({ error: 'Payload không hợp lệ.' }, 400);
+    }
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (prompt.length < 4 || prompt.length > 600) {
+      return c.json({ error: 'Prompt mô tả 3D cần từ 4 đến 600 ký tự.' }, 400);
+    }
+    const modelVersion =
+      typeof body.modelVersion === 'string' && /^[a-zA-Z0-9._-]{3,32}$/.test(body.modelVersion)
+        ? body.modelVersion
+        : 'v3.1-20260211';
+
+    try {
+      const result = await tripoTextToModel(apiKey, prompt, modelVersion);
+      return c.json({ ok: true, taskId: result.taskId });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Lỗi gọi Tripo3D API.' },
+        502
+      );
+    }
+  });
+
+  app.post('/admin/tripo/rig', async (c) => {
+    const apiKey = getTripoKey(c.env);
+    if (!apiKey) {
+      return c.json({ error: 'Chưa cấu hình TRIPO_API_KEY trên máy chủ.' }, 503);
+    }
+    let body: { inputTaskId?: unknown; rigType?: unknown } = {};
+    try {
+      body = (await c.req.json()) as { inputTaskId?: unknown; rigType?: unknown };
+    } catch {
+      return c.json({ error: 'Payload không hợp lệ.' }, 400);
+    }
+    const inputTaskId = typeof body.inputTaskId === 'string' ? body.inputTaskId.trim() : '';
+    if (!isValidTaskId(inputTaskId)) {
+      return c.json({ error: 'Tripo Task ID đầu vào không hợp lệ.' }, 400);
+    }
+    const rigType = body.rigType === 'quadruped' ? 'quadruped' : 'biped';
+
+    try {
+      const result = await tripoRigModel(apiKey, inputTaskId, rigType);
+      return c.json({ ok: true, taskId: result.taskId });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Lỗi Auto-Rig trên Tripo3D.' },
+        502
+      );
+    }
+  });
+
+  app.post('/admin/tripo/retarget', async (c) => {
+    const apiKey = getTripoKey(c.env);
+    if (!apiKey) {
+      return c.json({ error: 'Chưa cấu hình TRIPO_API_KEY trên máy chủ.' }, 503);
+    }
+    let body: { rigTaskId?: unknown; presets?: unknown } = {};
+    try {
+      body = (await c.req.json()) as { rigTaskId?: unknown; presets?: unknown };
+    } catch {
+      return c.json({ error: 'Payload không hợp lệ.' }, 400);
+    }
+    const rigTaskId = typeof body.rigTaskId === 'string' ? body.rigTaskId.trim() : '';
+    if (!isValidTaskId(rigTaskId)) {
+      return c.json({ error: 'Rig Task ID không hợp lệ.' }, 400);
+    }
+    const presets = Array.isArray(body.presets)
+      ? body.presets.filter((x): x is string => typeof x === 'string')
+      : ['preset:idle', 'preset:walk', 'preset:run'];
+
+    try {
+      const result = await tripoRetargetAnimations(apiKey, rigTaskId, presets);
+      return c.json({ ok: true, taskId: result.taskId });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Lỗi gán hành động trên Tripo3D.' },
+        502
+      );
+    }
+  });
+
+  app.get('/admin/tripo/task/:taskId', async (c) => {
+    const apiKey = getTripoKey(c.env);
+    if (!apiKey) {
+      return c.json({ error: 'Chưa cấu hình TRIPO_API_KEY trên máy chủ.' }, 503);
+    }
+    const taskId = c.req.param('taskId');
+    if (!isValidTaskId(taskId)) {
+      return c.json({ error: 'Task ID không hợp lệ.' }, 400);
+    }
+    try {
+      const { summary } = await tripoGetTaskStatus(apiKey, taskId);
+      return c.json({ ok: true, task: summary });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Không kiểm tra được trạng thái Tripo task.' },
+        502
+      );
+    }
+  });
+
+  app.post('/admin/tripo/import', async (c) => {
+    const apiKey = getTripoKey(c.env);
+    if (!apiKey) {
+      return c.json({ error: 'Chưa cấu hình TRIPO_API_KEY trên máy chủ.' }, 503);
+    }
+    let body: { taskId?: unknown; name?: unknown } = {};
+    try {
+      body = (await c.req.json()) as { taskId?: unknown; name?: unknown };
+    } catch {
+      return c.json({ error: 'Payload không hợp lệ.' }, 400);
+    }
+    const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
+    if (!isValidTaskId(taskId)) {
+      return c.json({ error: 'Task ID không hợp lệ.' }, 400);
+    }
+    const name =
+      typeof body.name === 'string' && body.name.trim().length > 0
+        ? body.name.trim().slice(0, 80)
+        : `tripo-${taskId.slice(0, 12)}.glb`;
+
+    try {
+      const bytes = await downloadTripoTaskGlb(apiKey, taskId);
+      const asset = await saveModelAsset(c.env.DB, {
+        name,
+        source: 'tripo',
+        bytes,
+        tripoTaskId: taskId,
+        actor: c.get('adminActor'),
+      });
+      return c.json({ ok: true, asset }, 201);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Không thể nhập file GLB từ Tripo3D.' },
+        502
+      );
+    }
   });
 
   app.notFound((c) => c.json({ error: 'Không tìm thấy API endpoint.' }, 404));

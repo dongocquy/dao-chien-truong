@@ -31,4 +31,5 @@ export interface WorkerBindings {
   ASSETS?: AssetFetcher;
   ADMIN_PASSWORD?: string;
   SESSION_SECRET?: string;
+  TRIPO_API_KEY?: string;
 }

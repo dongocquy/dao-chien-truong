@@ -48,7 +48,7 @@ export default function App() {
     getActiveSystemConfigEnvelope()
   );
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const lastAppliedDmRef = useRef(computeDifficultyFromConfig(getActiveSystemConfigEnvelope().config));
 
@@ -113,10 +113,10 @@ export default function App() {
       return;
     }
 
-    const canvas = canvasRef.current;
-    if (!canvas || engineRef.current) return;
+    const container = viewportRef.current;
+    if (!container || engineRef.current) return;
 
-    const engine = new GameEngine(canvas, sessionSave, {
+    const engine = new GameEngine(container, sessionSave, {
       onHudUpdate: (snapshot) => {
         setHud(snapshot);
       },
@@ -228,7 +228,10 @@ export default function App() {
     <LandscapeStage>
       <div className="relative h-full w-full overflow-hidden bg-[#0F1419]">
         <OfflineIndicator />
-        <canvas ref={canvasRef} className="block h-full w-full touch-none cursor-crosshair" />
+        <div
+          ref={viewportRef}
+          className="relative block h-full w-full touch-none cursor-crosshair select-none"
+        />
 
         {hud && (
           <CombatHud
@@ -243,6 +246,7 @@ export default function App() {
             onOpenPerkDraft={() => engineRef.current?.openPendingPerkDraft()}
             onTriggerOverdrive={() => engineRef.current?.triggerOverdrive()}
             onLeaveArena={() => engineRef.current?.leaveEndlessArena()}
+            onLeaveDungeon={() => engineRef.current?.leaveDungeon()}
             onSelectWeapon={(id: WeaponId) => engineRef.current?.switchWeapon(id)}
             onUseMedkit={() => engineRef.current?.useMedkit()}
             onThrowGrenade={() => engineRef.current?.throwGrenade()}
@@ -250,6 +254,8 @@ export default function App() {
             onDodgeRoll={() => engineRef.current?.dodgeRoll()}
             onInteract={() => engineRef.current?.interact()}
             onJoystickMove={(dx, dy) => engineRef.current?.setVirtualJoystick(dx, dy)}
+            onCameraLook={(dyaw, dpitch) => engineRef.current?.rotateCamera(dyaw, dpitch)}
+            onManualFireChange={(down) => engineRef.current?.setManualFire(down)}
           />
         )}
 
@@ -294,6 +300,11 @@ export default function App() {
             world={engineRef.current?.world ?? null}
             onClose={() => setActiveModal('NONE')}
             onFastTravel={(id) => engineRef.current?.fastTravel(id)}
+            onEnterDungeon={(dungeonId) => {
+              const ok = engineRef.current?.enterDungeon(dungeonId);
+              if (ok) setActiveModal('NONE');
+              return Boolean(ok);
+            }}
           />
         )}
 
@@ -313,7 +324,7 @@ export default function App() {
 
         {/* PAUSED OVERLAY */}
         {screen === 'PAUSED' && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 safe-modal sm:p-4 backdrop-blur-sm">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 safe-modal sm:p-4">
             <div className="max-h-[94%] w-full max-w-sm overflow-y-auto border border-slate-700 bg-[#0F1419] p-4 sm:p-6 text-center shadow-2xl">
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-wide text-white uppercase">
                 Tạm Dừng
@@ -362,7 +373,7 @@ export default function App() {
 
         {/* GAME OVER OVERLAY */}
         {screen === 'GAME_OVER' && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 safe-modal sm:p-4 backdrop-blur-sm">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 safe-modal sm:p-4">
             <div className="max-h-[94%] w-full max-w-md overflow-y-auto border border-red-600/80 bg-[#0F1419] p-4 sm:p-6 text-center shadow-2xl">
               <h2 className="font-display text-3xl sm:text-4xl font-black tracking-wide text-red-500 uppercase">
                 Đặc Nhiệm Hy Sinh
@@ -393,7 +404,7 @@ export default function App() {
 
         {/* VICTORY OVERLAY */}
         {screen === 'VICTORY' && hud && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 safe-modal sm:p-4 backdrop-blur-sm">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 safe-modal sm:p-4">
             <div className="max-h-[94%] w-full max-w-md overflow-y-auto border border-amber-500 bg-[#0F1419] p-4 sm:p-6 text-center shadow-2xl">
               <Trophy className="mx-auto h-12 w-12 text-amber-400" />
               <h2 className="mt-3 font-display text-3xl sm:text-4xl font-black tracking-wide text-amber-400 uppercase">

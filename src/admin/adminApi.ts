@@ -1,4 +1,9 @@
-import { AuditLogEntry, SystemConfig, SystemConfigEnvelope } from '../../shared/systemConfig';
+import {
+  AuditLogEntry,
+  StoredModelAssetSummary,
+  SystemConfig,
+  SystemConfigEnvelope,
+} from '../../shared/systemConfig';
 
 export interface AdminAuthStatus {
   hasEnvPassword: boolean;
@@ -165,4 +170,154 @@ export async function restoreAdminAudit(
     throw new Error(data.error || 'Không thể khôi phục phiên bản này.');
   }
   return data;
+}
+
+export interface TripoTaskStatus {
+  taskId: string;
+  status: 'queued' | 'running' | 'success' | 'failed';
+  progress: number;
+  type: string;
+  hasModel: boolean;
+  error?: string;
+}
+
+export async function fetchModelAssets(token: string): Promise<StoredModelAssetSummary[]> {
+  const res = await fetch('/api/admin/assets', {
+    method: 'GET',
+    cache: 'no-store',
+    headers: authHeaders(token),
+  });
+  const data = await parseJsonSafe<{ assets: StoredModelAssetSummary[] }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Không thể tải danh sách mô hình 3D.');
+  }
+  return data.assets ?? [];
+}
+
+export async function uploadLocalModelAsset(
+  token: string,
+  file: File,
+  customName?: string
+): Promise<StoredModelAssetSummary> {
+  const buffer = await file.arrayBuffer();
+  const displayName = (customName?.trim() || file.name || 'model.glb').slice(0, 80);
+  const res = await fetch('/api/admin/assets/upload', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'model/gltf-binary',
+      'X-Model-Name': encodeURIComponent(displayName),
+    },
+    body: buffer,
+  });
+  const data = await parseJsonSafe<{ asset: StoredModelAssetSummary }>(res);
+  if (!res.ok || !data.asset) {
+    throw new Error(data.error || 'Không thể tải file .glb lên máy chủ.');
+  }
+  return data.asset;
+}
+
+export async function deleteModelAssetApi(token: string, assetId: string): Promise<void> {
+  const res = await fetch(`/api/admin/assets/${encodeURIComponent(assetId)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+  const data = await parseJsonSafe<{ ok: boolean }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Không thể xoá mô hình 3D.');
+  }
+}
+
+export async function fetchTripoStatus(token: string): Promise<{ configured: boolean }> {
+  const res = await fetch('/api/admin/tripo/status', {
+    method: 'GET',
+    cache: 'no-store',
+    headers: authHeaders(token),
+  });
+  const data = await parseJsonSafe<{ configured: boolean }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Không kiểm tra được trạng thái Tripo API.');
+  }
+  return { configured: Boolean(data.configured) };
+}
+
+export async function startTripoGenerate(
+  token: string,
+  prompt: string,
+  modelVersion = 'v3.1-20260211'
+): Promise<{ taskId: string }> {
+  const res = await fetch('/api/admin/tripo/generate', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ prompt, modelVersion }),
+  });
+  const data = await parseJsonSafe<{ taskId: string }>(res);
+  if (!res.ok || !data.taskId) {
+    throw new Error(data.error || 'Không khởi tạo được tác vụ tạo 3D trên Tripo.');
+  }
+  return { taskId: data.taskId };
+}
+
+export async function startTripoRig(
+  token: string,
+  inputTaskId: string,
+  rigType: 'biped' | 'quadruped' = 'biped'
+): Promise<{ taskId: string }> {
+  const res = await fetch('/api/admin/tripo/rig', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ inputTaskId, rigType }),
+  });
+  const data = await parseJsonSafe<{ taskId: string }>(res);
+  if (!res.ok || !data.taskId) {
+    throw new Error(data.error || 'Không khởi tạo được bước Auto-Rig trên Tripo.');
+  }
+  return { taskId: data.taskId };
+}
+
+export async function startTripoRetarget(
+  token: string,
+  rigTaskId: string,
+  presets: string[]
+): Promise<{ taskId: string }> {
+  const res = await fetch('/api/admin/tripo/retarget', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ rigTaskId, presets }),
+  });
+  const data = await parseJsonSafe<{ taskId: string }>(res);
+  if (!res.ok || !data.taskId) {
+    throw new Error(data.error || 'Không khởi tạo được bước gán hành động trên Tripo.');
+  }
+  return { taskId: data.taskId };
+}
+
+export async function pollTripoTask(token: string, taskId: string): Promise<TripoTaskStatus> {
+  const res = await fetch(`/api/admin/tripo/task/${encodeURIComponent(taskId)}`, {
+    method: 'GET',
+    cache: 'no-store',
+    headers: authHeaders(token),
+  });
+  const data = await parseJsonSafe<{ task: TripoTaskStatus }>(res);
+  if (!res.ok || !data.task) {
+    throw new Error(data.error || 'Không lấy được tiến độ tác vụ Tripo.');
+  }
+  return data.task;
+}
+
+export async function importTripoTaskToLibrary(
+  token: string,
+  taskId: string,
+  name: string
+): Promise<StoredModelAssetSummary> {
+  const res = await fetch('/api/admin/tripo/import', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ taskId, name }),
+  });
+  const data = await parseJsonSafe<{ asset: StoredModelAssetSummary }>(res);
+  if (!res.ok || !data.asset) {
+    throw new Error(data.error || 'Không thể nhập mô hình từ Tripo vào kho game.');
+  }
+  return data.asset;
 }

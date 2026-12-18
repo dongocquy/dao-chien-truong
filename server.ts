@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { createApiApp } from './server/app';
@@ -15,6 +16,8 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
+  const httpServer = http.createServer(app);
+
   const dbPath = path.resolve(process.cwd(), '.data', 'red-falcon-d1.sqlite');
   const localDb = createLocalSqliteD1(dbPath);
 
@@ -22,7 +25,18 @@ async function startServer() {
   honoRouter.route('/api', createApiApp());
 
   // Mount raw body reader strictly for /api/* and bridge to Hono (identical runtime contract to Cloudflare Workers)
-  app.use('/api', express.raw({ type: '*/*', limit: '1mb' }), async (req, res) => {
+  const smallApiRaw = express.raw({ type: '*/*', limit: '1mb' });
+  const uploadApiRaw = express.raw({ type: '*/*', limit: '22mb' });
+  app.use(
+    '/api',
+    (req, res, next) => {
+      if (req.path === '/admin/assets/upload' && req.method.toUpperCase() === 'POST') {
+        uploadApiRaw(req, res, next);
+      } else {
+        smallApiRaw(req, res, next);
+      }
+    },
+    async (req, res) => {
     try {
       const protocol = req.protocol || 'http';
       const host = req.get('host') || `localhost:${PORT}`;
@@ -55,6 +69,7 @@ async function startServer() {
         DB: localDb,
         ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
         SESSION_SECRET: process.env.SESSION_SECRET,
+        TRIPO_API_KEY: process.env.TRIPO_API_KEY,
       };
 
       const webResponse = await honoRouter.fetch(webRequest, bindings);
@@ -75,7 +90,13 @@ async function startServer() {
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: {
+          server: httpServer,
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -92,7 +113,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[Red Falcon] Server running on http://0.0.0.0:${PORT}`);
   });
 }

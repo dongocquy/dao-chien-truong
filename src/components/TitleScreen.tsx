@@ -91,7 +91,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       <div className="relative z-10 mx-auto my-auto flex w-full max-w-5xl flex-col gap-5 px-4 py-4 sm:px-6 short-landscape:flex-row short-landscape:items-center short-landscape:justify-between short-landscape:gap-5 short-landscape:py-2 md:flex-row md:items-center md:justify-between md:gap-8">
         <div className="max-w-xl space-y-3 sm:space-y-4 short-landscape:space-y-2.5">
           <div className="font-mono text-[11px] sm:text-xs font-bold tracking-[0.2em] text-red-400 uppercase">
-            2.5D PIXEL ART 16-BIT · THẾ GIỚI MỞ ĐỊA CẦU
+            3D GÓC NHÌN THỨ 3 · THẾ GIỚI MỞ &amp; BÍ CẢNH HANG ĐỘNG
           </div>
 
           <h1 className="font-display text-4xl font-black leading-[0.95] tracking-tight text-white uppercase short-landscape:text-4xl sm:text-6xl">
@@ -100,7 +100,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </h1>
 
           <p className="text-xs leading-relaxed text-slate-300 sm:text-base short-landscape:text-xs">
-            Khám phá thế giới rộng lớn mô phỏng các địa danh Trái Đất từ Sông Hồng, Amazon, Sahara, Himalaya đến 4 Rìa Cực Địa Cầu Lv.{maxLevel}. Tự động bắn quái, tự động mặc quần áo phòng thủ mạnh hơn và Drone tự gom đồ khi hết quái!
+            Bắn súng 3D góc nhìn thứ 3 trên Địa Cầu rộng lớn và đột kích các Bí Cảnh Hang Động để săn Boss, mở rương trang bị hiếm. Hỗ trợ cả ngắm bắn thủ công lẫn Auto-Fire, Drone tự nhặt đồ và tự mặc giáp xịn hơn!
           </p>
 
           {/* Maintenance Notice OR Primary Actions */}
@@ -168,40 +168,40 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           )}
         </div>
 
-        {/* Right Info Card: Core Controls & Auto-Farm Loop */}
-        <div className="w-full short-landscape:max-w-[300px] md:max-w-sm border border-slate-700/90 bg-[#0F1419]/92 p-4 sm:p-5 short-landscape:p-3.5 shadow-2xl backdrop-blur-sm">
+        {/* Right Info Card: Core 3D TPS Controls & Bí Cảnh Loop */}
+        <div className="w-full short-landscape:max-w-[300px] md:max-w-sm border border-slate-700/90 bg-[#0F1419]/92 p-4 sm:p-5 short-landscape:p-3.5 shadow-2xl">
           <div className="mb-3 flex items-center gap-2 font-display text-base sm:text-lg font-extrabold tracking-wide text-amber-300 uppercase">
             <Sparkles className="h-4 w-4" />
-            Điều Khiển Mobile &amp; PC
+            Điều Khiển 3D Mobile &amp; PC
           </div>
 
           <div className="space-y-2 text-xs text-slate-300">
             <div className="flex justify-between gap-3 border-b border-slate-800 pb-2">
-              <span className="font-semibold text-white">Di chuyển</span>
-              <span className="text-right font-mono text-slate-400">Joystick · Chạm đất · WASD</span>
+              <span className="font-semibold text-white">Di chuyển &amp; Xoay 3D</span>
+              <span className="text-right font-mono text-slate-400">WASD / Joystick · Kéo xoay</span>
             </div>
             <div className="flex justify-between gap-3 border-b border-slate-800 pb-2">
-              <span className="font-semibold text-white">Tự động nổ súng</span>
-              <span className="text-right font-mono text-emerald-400">Tự nhắm quái gần nhất</span>
+              <span className="font-semibold text-white">Ngắm bắn TPS</span>
+              <span className="text-right font-mono text-emerald-400">Giữ bắn tay · Hoặc bật Auto</span>
             </div>
             <div className="flex justify-between gap-3 border-b border-slate-800 pb-2">
-              <span className="font-semibold text-white">Drone &amp; Chó Robot</span>
-              <span className="text-right font-mono text-sky-300">Tự bắn · Drone tự nhặt đồ</span>
+              <span className="font-semibold text-white">Bí Cảnh Hang Động</span>
+              <span className="text-right font-mono text-purple-300">Vào cửa hang / Mở Bản đồ (M)</span>
             </div>
             <div className="flex justify-between gap-3 border-b border-slate-800 pb-2">
-              <span className="font-semibold text-white">Quần áo phòng thủ</span>
-              <span className="text-right font-mono text-amber-300">Tự rớt · Tự mặc đồ xịn hơn</span>
+              <span className="font-semibold text-white">Drone &amp; Chó Robot K9</span>
+              <span className="text-right font-mono text-sky-300">Hỗ trợ 3D · Tự gom chiến lợi phẩm</span>
             </div>
             <div className="flex justify-between gap-3">
-              <span className="font-semibold text-white">Xưởng Lv.{maxLevel} / Bản đồ</span>
-              <span className="text-right font-mono text-slate-400">Nút trên HUD · Phím C / M</span>
+              <span className="font-semibold text-white">Xưởng Lv.{maxLevel} / Tương tác</span>
+              <span className="text-right font-mono text-slate-400">Phím C · Phím E mở rương/hang</span>
             </div>
           </div>
 
           <div className="mt-3.5 flex items-start gap-2 border-t border-slate-800 pt-3 text-[11px] text-slate-400">
             <Shield className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
             <span>
-              Chơi mượt ngoại tuyến như app di động gốc. Nâng Lv.{maxLevel} cho Nhân vật, Súng, Quần Áo, Drone và Chó Robot để chinh phục 4 Rìa Địa Cầu!
+              Chơi mượt ngang màn hình trên Mobile &amp; PC. Quét sạch Bí Cảnh Hang Động, nâng cấp Lv.{maxLevel} để chinh phục 4 Rìa Địa Cầu!
             </span>
           </div>
         </div>

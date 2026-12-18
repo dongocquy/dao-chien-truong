@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Box,
   CheckCircle2,
   Coins,
   Crosshair,
@@ -10,6 +11,7 @@ import {
   LogOut,
   Menu,
   Minus,
+  Mountain,
   Plus,
   RotateCcw,
   Save,
@@ -17,12 +19,15 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Swords,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
   AuditLogEntry,
   cloneDefaultSystemConfig,
   computeDifficultyFromConfig,
+  DungeonRewardRarity,
+  DungeonThemeId,
   getDifficultyTierInfo,
   SystemConfig,
   SystemConfigEnvelope,
@@ -42,8 +47,18 @@ import {
   saveAdminConfig,
   setupInitialAdminPassword,
 } from './adminApi';
+import { ModelStudioSection } from './ModelStudioSection';
 
-type SectionId = 'difficulty' | 'combat' | 'economy' | 'world' | 'weapons' | 'general' | 'audit';
+type SectionId =
+  | 'difficulty'
+  | 'combat'
+  | 'economy'
+  | 'world'
+  | 'dungeons'
+  | 'models3d'
+  | 'weapons'
+  | 'general'
+  | 'audit';
 
 interface NavItem {
   id: SectionId;
@@ -76,6 +91,18 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Thế giới & Quái vật',
     description: 'Giới hạn cấp độ, mật độ quái, tỉ lệ Tinh anh và ngưỡng Boss địa danh',
     icon: Globe,
+  },
+  {
+    id: 'dungeons',
+    label: 'Bí Cảnh (Hang Động)',
+    description: 'Tuỳ chỉnh hang động, số phòng, Boss, thưởng rương và tỉ lệ quái tuần tra ngoài trời',
+    icon: Mountain,
+  },
+  {
+    id: 'models3d',
+    label: 'Kho Mô Hình 3D (Tripo)',
+    description: 'Thay thế nhân vật, quái, Boss & cây đá bằng file .glb từ máy hoặc Tripo3D API',
+    icon: Box,
   },
   {
     id: 'weapons',
@@ -1713,6 +1740,333 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
                     </tbody>
                   </table>
                 </section>
+              )}
+
+              {/* SECTION 5C: 3D MODEL ASSET STUDIO (TRIPO & LOCAL GLB) */}
+              {activeSection === 'models3d' && token && (
+                <ModelStudioSection
+                  token={token}
+                  draft={draft}
+                  setDraft={setDraft}
+                  onFeedback={setFeedback}
+                />
+              )}
+
+              {/* SECTION 5B: DUNGEONS / BÍ CẢNH (HANG ĐỘNG) */}
+              {activeSection === 'dungeons' && (
+                <div className="space-y-6">
+                  <section className="border border-slate-800 bg-[#111822] p-5 sm:p-6">
+                    <h2 className="text-base font-semibold text-white">
+                      Cân bằng Bí Cảnh &amp; Mật độ Quái Ngoài Trời
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Kiểm soát tỉ lệ quái tuần tra ngoài bản đồ mở (mặc định 0.22 = 22% gần cửa hang) và hệ số thưởng/Boss bên trong Bí Cảnh.
+                    </p>
+                    <div className="mt-4 grid gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
+                      <NumberField
+                        label="Mật độ tuần tra ngoài trời"
+                        hint="0 = không có quái ngoài trời, 0.22 = chốt gác nhẹ quanh cửa hang"
+                        value={draft.dungeons.overworldPatrolDensity}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        unit="hệ số"
+                        onChange={(v) =>
+                          setDraft((p) => ({
+                            ...p,
+                            dungeons: { ...p.dungeons, overworldPatrolDensity: v },
+                          }))
+                        }
+                      />
+                      <NumberField
+                        label="Hệ số thưởng đồ Bí Cảnh"
+                        hint="Nhân thêm XP, Scrap & may mắn rơi trang bị trong hang"
+                        value={draft.dungeons.dungeonLootMult}
+                        min={1}
+                        max={6}
+                        step={0.1}
+                        unit="x"
+                        onChange={(v) =>
+                          setDraft((p) => ({
+                            ...p,
+                            dungeons: { ...p.dungeons, dungeonLootMult: v },
+                          }))
+                        }
+                      />
+                      <NumberField
+                        label="Hệ số HP Boss Bí Cảnh"
+                        hint="Nhân thêm máu cho Boss cuối mỗi hang động"
+                        value={draft.dungeons.dungeonBossHpMult}
+                        min={0.5}
+                        max={5}
+                        step={0.05}
+                        unit="x"
+                        onChange={(v) =>
+                          setDraft((p) => ({
+                            ...p,
+                            dungeons: { ...p.dungeons, dungeonBossHpMult: v },
+                          }))
+                        }
+                      />
+                      <NumberField
+                        label="Hệ số sát thương Boss Bí Cảnh"
+                        hint="Nhân thêm sát thương đòn đánh của Boss cuối hang"
+                        value={draft.dungeons.dungeonBossDamageMult}
+                        min={0.5}
+                        max={4}
+                        step={0.05}
+                        unit="x"
+                        onChange={(v) =>
+                          setDraft((p) => ({
+                            ...p,
+                            dungeons: { ...p.dungeons, dungeonBossDamageMult: v },
+                          }))
+                        }
+                      />
+                    </div>
+                  </section>
+
+                  <section className="border border-slate-800 bg-[#111822] p-5 sm:p-6">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-base font-semibold text-white">
+                          Danh sách Bí Cảnh (Hang Động) ({draft.dungeons.items.length})
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-400">
+                          Mỗi Bí Cảnh xuất hiện dưới dạng cổng hang 3D phát sáng ngoài bản đồ và có thể vào trực tiếp từ Bản Đồ Địa Cầu.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={draft.dungeons.items.length >= 12}
+                        onClick={() =>
+                          setDraft((p) => ({
+                            ...p,
+                            dungeons: {
+                              ...p.dungeons,
+                              items: [
+                                ...p.dungeons.items,
+                                {
+                                  id: `dg_custom_${Date.now().toString(36)}`,
+                                  name: `Hang Bí Ẩn #${p.dungeons.items.length + 1}`,
+                                  subtitle: 'Bí Cảnh Tuỳ Chỉnh',
+                                  theme: 'stone_cave',
+                                  recommendedLevel: 25,
+                                  rooms: 3,
+                                  enemiesPerRoom: 6,
+                                  difficultyBonus: 5,
+                                  scrapBonusMult: 2.0,
+                                  guaranteedRarity: 'epic',
+                                  portalTileX: 30,
+                                  portalTileY: 30,
+                                },
+                              ],
+                            },
+                          }))
+                        }
+                        className="flex items-center gap-1.5 whitespace-nowrap border border-amber-500/60 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Thêm Bí Cảnh
+                      </button>
+                    </div>
+
+                    <div className="mt-4 space-y-4">
+                      {draft.dungeons.items.map((dg, idx) => {
+                        const updateItem = (patch: Partial<typeof dg>) => {
+                          setDraft((p) => ({
+                            ...p,
+                            dungeons: {
+                              ...p.dungeons,
+                              items: p.dungeons.items.map((item, i) =>
+                                i === idx ? { ...item, ...patch } : item
+                              ),
+                            },
+                          }));
+                        };
+                        return (
+                          <div
+                            key={dg.id}
+                            className="border border-slate-800 bg-[#0D131B] p-4"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+                              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                                <span className="font-mono text-xs text-amber-400">#{idx + 1}</span>
+                                <span>{dg.name}</span>
+                                <span className="font-mono text-xs text-slate-400">({dg.id})</span>
+                              </div>
+                              {draft.dungeons.items.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDraft((p) => ({
+                                      ...p,
+                                      dungeons: {
+                                        ...p.dungeons,
+                                        items: p.dungeons.items.filter((_, i) => i !== idx),
+                                      },
+                                    }))
+                                  }
+                                  className="flex items-center gap-1 whitespace-nowrap border border-red-500/40 bg-red-950/40 px-2.5 py-1 text-xs text-red-300 hover:bg-red-950/80 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  Xoá
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Tên Bí Cảnh</span>
+                                <input
+                                  type="text"
+                                  maxLength={48}
+                                  value={dg.name}
+                                  onChange={(e) => updateItem({ name: e.target.value })}
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 text-sm text-white focus:border-amber-400 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Mô tả ngắn</span>
+                                <input
+                                  type="text"
+                                  maxLength={72}
+                                  value={dg.subtitle}
+                                  onChange={(e) => updateItem({ subtitle: e.target.value })}
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 text-sm text-white focus:border-amber-400 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Chủ đề hang 3D</span>
+                                <select
+                                  value={dg.theme}
+                                  onChange={(e) =>
+                                    updateItem({ theme: e.target.value as DungeonThemeId })
+                                  }
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 text-sm text-white focus:border-amber-400 focus:outline-none"
+                                >
+                                  <option value="stone_cave">Hang Đá Hoang Sơ</option>
+                                  <option value="crystal_cavern">Động Tinh Thể</option>
+                                  <option value="crimson_bunker">Hầm Căn Cứ Red Falcon</option>
+                                  <option value="frost_sanctum">Thánh Địa Băng Hà</option>
+                                  <option value="magma_core">Hầm Lõi Nham Thạch</option>
+                                </select>
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Đồ đảm bảo Rương Boss</span>
+                                <select
+                                  value={dg.guaranteedRarity}
+                                  onChange={(e) =>
+                                    updateItem({
+                                      guaranteedRarity: e.target.value as DungeonRewardRarity,
+                                    })
+                                  }
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 text-sm text-white focus:border-amber-400 focus:outline-none"
+                                >
+                                  <option value="rare">Hiếm (Rare)</option>
+                                  <option value="epic">Sử Thi (Epic)</option>
+                                  <option value="legendary">Huyền Thoại (Legendary)</option>
+                                  <option value="mythic">Thần Thoại (Mythic)</option>
+                                </select>
+                              </label>
+
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Cấp đề xuất</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={200}
+                                  value={dg.recommendedLevel}
+                                  onChange={(e) =>
+                                    updateItem({ recommendedLevel: Number(e.target.value) })
+                                  }
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 font-mono text-sm text-white tabular-nums focus:border-amber-400 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Số phòng / đợt</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={8}
+                                  value={dg.rooms}
+                                  onChange={(e) => updateItem({ rooms: Number(e.target.value) })}
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 font-mono text-sm text-white tabular-nums focus:border-amber-400 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Quái mỗi phòng</span>
+                                <input
+                                  type="number"
+                                  min={2}
+                                  max={18}
+                                  value={dg.enemiesPerRoom}
+                                  onChange={(e) =>
+                                    updateItem({ enemiesPerRoom: Number(e.target.value) })
+                                  }
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 font-mono text-sm text-white tabular-nums focus:border-amber-400 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Cộng thêm độ khó (+ĐK)</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  value={dg.difficultyBonus}
+                                  onChange={(e) =>
+                                    updateItem({ difficultyBonus: Number(e.target.value) })
+                                  }
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 font-mono text-sm text-white tabular-nums focus:border-amber-400 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Nhân thưởng Scrap</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={10}
+                                  step={0.1}
+                                  value={dg.scrapBonusMult}
+                                  onChange={(e) =>
+                                    updateItem({ scrapBonusMult: Number(e.target.value) })
+                                  }
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 font-mono text-sm text-white tabular-nums focus:border-amber-400 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Toạ độ cổng X (tile)</span>
+                                <input
+                                  type="number"
+                                  min={-1400}
+                                  max={1400}
+                                  value={dg.portalTileX}
+                                  onChange={(e) =>
+                                    updateItem({ portalTileX: Number(e.target.value) })
+                                  }
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 font-mono text-sm text-white tabular-nums focus:border-amber-400 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-xs text-slate-400">Toạ độ cổng Y (tile)</span>
+                                <input
+                                  type="number"
+                                  min={-1400}
+                                  max={1400}
+                                  value={dg.portalTileY}
+                                  onChange={(e) =>
+                                    updateItem({ portalTileY: Number(e.target.value) })
+                                  }
+                                  className="w-full border border-slate-700 bg-[#0B1117] px-2.5 py-1.5 font-mono text-sm text-white tabular-nums focus:border-amber-400 focus:outline-none"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                </div>
               )}
 
               {/* SECTION 6: GENERAL, MAINTENANCE & SECURITY */}

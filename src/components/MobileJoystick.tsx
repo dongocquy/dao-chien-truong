@@ -60,7 +60,7 @@ export const MobileJoystick: React.FC<MobileJoystickProps> = ({ onMove }) => {
         e.stopPropagation();
         reset();
       }}
-      className="relative flex h-[112px] w-[112px] short-landscape:h-[94px] short-landscape:w-[94px] touch-none items-center justify-center rounded-full border-2 border-slate-500/60 bg-[#0F1419]/55 backdrop-blur-xs"
+      className="relative flex h-[112px] w-[112px] short-landscape:h-[94px] short-landscape:w-[94px] touch-none items-center justify-center rounded-full border-2 border-slate-500/65 bg-[#0F1419]/68"
       aria-label="Cần điều khiển di chuyển"
     >
       <div className="pointer-events-none h-10 w-10 short-landscape:h-8 short-landscape:w-8 rounded-full border border-slate-600/50" />

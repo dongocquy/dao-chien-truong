@@ -45,30 +45,14 @@ import {
   xpRequiredForLevel,
 } from './data';
 import { getActiveSystemConfig } from './systemConfigStore';
-import { clientToLocal, LANDSCAPE_STAGE_RESIZE_EVENT } from './viewport';
+import { LANDSCAPE_STAGE_RESIZE_EVENT } from './viewport';
 import {
-  drawAirDrop25D,
-  drawArenaBoundary,
-  drawCommando25D,
-  drawCompanionDrone25D,
-  drawCrosshair,
-  drawDamageTexts,
-  drawEnemy25D,
-  drawExtrudedWallTile,
-  drawGrenade25D,
-  drawGroundTile,
-  drawLandmark25D,
-  drawLightningArcs,
-  drawMoveTargetMarker,
-  drawNpc25D,
-  drawOffscreenEventPointer,
-  drawParticles,
-  drawPickup25D,
-  drawProjectile25D,
-  drawProp25D,
-  drawRobotDog25D,
-  drawTargetLockReticle,
-  drawTelegraph,
+  blocksBulletsDungeonArena,
+  buildDungeonArenaLayout,
+  collidesDungeonArena,
+  DungeonArenaLayout,
+} from './dungeon';
+import {
   RenderAirDrop,
   RenderCompanionDrone,
   RenderDamageText,
@@ -82,10 +66,12 @@ import {
   RenderRobotDog,
   RenderTelegraph,
 } from './renderer25d';
+import { SceneRenderer3D } from './renderer3d';
 import { soundEngine } from './sound';
 import {
   AchievementId,
   ActiveBossHud,
+  ActiveDungeonHud,
   BiomeId,
   EnemyKind,
   GearItem,
@@ -100,7 +86,7 @@ import {
   WeaponId,
   WorldEventHud,
 } from './types';
-import { blocksBulletsTile, EarthWorld, isSolidTile, TileType, WorldProp } from './worldMap';
+import { blocksBulletsTile, EarthWorld, isSolidTile } from './worldMap';
 
 interface LiveEnemy extends RenderEnemy {
   vx: number;
@@ -241,19 +227,34 @@ const ENEMY_DISPLAY_NAMES: Record<EnemyKind, string> = {
 const MAX_WORLD_PX = (WORLD_RADIUS_TILES - 4) * TILE_SIZE;
 
 export class GameEngine {
-  private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
+  private container: HTMLElement;
+  private renderer3d: SceneRenderer3D;
   public readonly world: EarthWorld;
   private callbacks: EngineCallbacks;
 
   private rafId: number | null = null;
+  private softTimerId: number | null = null;
   private lastTimestamp = 0;
+  private lastDt = 0.016;
   private elapsedTime = 0;
   private paused = false;
   private destroyed = false;
 
-  private camX = 0;
-  private camY = 0;
+  // TPS 3D Camera & Combat Feedback
+  private cameraYaw = Math.PI * 0.72; // Facing SE from Base toward Gate & Hang Đá Đầu Làng
+  private cameraPitch = 0.22;
+  private recoilPitch = 0;
+  private recoilSpread = 0;
+  private hitMarkerAlpha = 0;
+  private hitMarkerCrit = false;
+  private pointerLocked = false;
+  private manualFireDown = false;
+  private draggingCamera = false;
+  private dragButton = -1;
+  private lastMouseX = 0;
+  private lastMouseY = 0;
+  private lastLockedEnemyId: string | null = null;
+
   private shakeTimer = 0;
   private shakeIntensity = 0;
   private hitstopTimer = 0;
@@ -265,14 +266,10 @@ export class GameEngine {
 
   // Input state
   private keys = new Set<string>();
-  private mouseScreenX = 0;
-  private mouseScreenY = 0;
-  private mouseWorldX = 0;
-  private mouseWorldY = 0;
-  private mouseDown = false;
-  private pointerInside = false;
   private isTouchInput = false;
   private activeTouchId: number | null = null;
+  private lastTouchX = 0;
+  private lastTouchY = 0;
   private joyX = 0;
   private joyY = 0;
   private moveTarget: ClickMoveTarget | null = null;
@@ -314,6 +311,7 @@ export class GameEngine {
   // Progression
   private discoveredLandmarks = new Set<string>(['lm_base']);
   private defeatedRimBosses = new Set<string>();
+  private clearedDungeons = new Set<string>();
   private totalKills = 0;
   private totalLootCollected = 0;
   private maxDistanceTiles = 0;
@@ -353,6 +351,15 @@ export class GameEngine {
   private arenaRadius = 460;
   private preArenaPos = { x: 0, y: 32 };
 
+  // Bí Cảnh (Hang Động) Instance State
+  private activeDungeon: DungeonArenaLayout | null = null;
+  private preDungeonPos = { x: 0, y: 32 };
+  private dungeonRoom = 0;
+  private dungeonRoomCooldown = 0;
+  private dungeonBossSpawned = false;
+  private dungeonCleared = false;
+  private dungeonChestAvailable = false;
+
   // World dynamic entities
   private enemies: LiveEnemy[] = [];
   private projectiles: LiveProjectile[] = [];
@@ -377,7 +384,7 @@ export class GameEngine {
   private boundMouseMove: (e: MouseEvent) => void;
   private boundMouseDown: (e: MouseEvent) => void;
   private boundMouseUp: () => void;
-  private boundMouseLeave: () => void;
+  private boundPointerLockChange: () => void;
   private boundContextMenu: (e: MouseEvent) => void;
   private boundResize: () => void;
   private boundTouchStart: (e: TouchEvent) => void;
@@ -385,16 +392,14 @@ export class GameEngine {
   private boundTouchEnd: (e: TouchEvent) => void;
 
   constructor(
-    canvas: HTMLCanvasElement,
+    container: HTMLElement,
     initialSave: SavedGameState | null,
     callbacks: EngineCallbacks
   ) {
-    this.canvas = canvas;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Canvas 2D context unavailable');
-    this.ctx = context;
+    this.container = container;
     this.callbacks = callbacks;
     this.world = new EarthWorld();
+    this.renderer3d = new SceneRenderer3D(container, this.world);
 
     const save = initialSave ?? createNewSaveState();
     this.gear = {
@@ -467,13 +472,14 @@ export class GameEngine {
     };
 
     this.loadFromSave(save);
+    this.player.aimAngle = this.cameraYaw - Math.PI / 2;
 
     this.boundKeyDown = this.handleKeyDown.bind(this);
     this.boundKeyUp = this.handleKeyUp.bind(this);
     this.boundMouseMove = this.handleMouseMove.bind(this);
     this.boundMouseDown = this.handleMouseDown.bind(this);
     this.boundMouseUp = this.handleMouseUp.bind(this);
-    this.boundMouseLeave = this.handleMouseLeave.bind(this);
+    this.boundPointerLockChange = this.handlePointerLockChange.bind(this);
     this.boundContextMenu = (e) => e.preventDefault();
     this.boundResize = this.resizeCanvas.bind(this);
     this.boundTouchStart = this.handleTouchStart.bind(this);
@@ -512,6 +518,7 @@ export class GameEngine {
     this.attributes = { ...save.attributes };
     this.discoveredLandmarks = new Set(save.discoveredLandmarks.length ? save.discoveredLandmarks : ['lm_base']);
     this.defeatedRimBosses = new Set(save.defeatedRimBosses ?? []);
+    this.clearedDungeons = new Set(save.clearedDungeons ?? []);
     this.totalKills = save.totalKills ?? 0;
     this.totalLootCollected = save.totalLootCollected ?? 0;
     this.maxDistanceTiles = save.maxDistanceTiles ?? 0;
@@ -534,11 +541,17 @@ export class GameEngine {
   }
 
   public getSaveState(): SavedGameState {
+    const savePos = this.activeDungeon
+      ? this.preDungeonPos
+      : this.arenaActive
+      ? this.preArenaPos
+      : { x: this.player.x, y: this.player.y };
+
     return {
       version: 2,
       savedAt: Date.now(),
-      playerX: Math.round(this.arenaActive ? this.preArenaPos.x : this.player.x),
-      playerY: Math.round(this.arenaActive ? this.preArenaPos.y : this.player.y),
+      playerX: Math.round(savePos.x),
+      playerY: Math.round(savePos.y),
       hp: Math.round(this.hp),
       level: this.level,
       xp: Math.round(this.xp),
@@ -562,6 +575,7 @@ export class GameEngine {
       attributes: { ...this.attributes },
       discoveredLandmarks: Array.from(this.discoveredLandmarks),
       defeatedRimBosses: Array.from(this.defeatedRimBosses),
+      clearedDungeons: Array.from(this.clearedDungeons),
       totalKills: this.totalKills,
       totalLootCollected: this.totalLootCollected,
       maxDistanceTiles: Math.round(this.maxDistanceTiles),
@@ -610,104 +624,132 @@ export class GameEngine {
   }
 
   public start(): void {
-    if (this.rafId !== null) return;
+    if (this.rafId !== null || this.softTimerId !== null) return;
     this.lastTimestamp = performance.now();
-    const tick = (now: number) => {
+
+    const stepFrame = () => {
       if (this.destroyed) return;
+      const now = performance.now();
       const rawDt = (now - this.lastTimestamp) / 1000;
       this.lastTimestamp = now;
       const dt = Math.min(0.05, Math.max(0.001, rawDt));
+      this.lastDt = dt;
 
       if (!this.paused) {
         this.update(dt);
       }
       this.render();
-      this.rafId = requestAnimationFrame(tick);
+
+      if (this.renderer3d.isSoftwareGl) {
+        this.softTimerId = this.renderer3d.afterDraw(stepFrame);
+      } else {
+        this.rafId = requestAnimationFrame(stepFrame);
+      }
     };
-    this.rafId = requestAnimationFrame(tick);
+
+    if (this.renderer3d.isSoftwareGl) {
+      this.softTimerId = window.setTimeout(stepFrame, 16);
+    } else {
+      this.rafId = requestAnimationFrame(stepFrame);
+    }
   }
 
   public setPaused(p: boolean): void {
     this.paused = p;
     if (p) {
       this.keys.clear();
-      this.mouseDown = false;
+      this.manualFireDown = false;
+      this.draggingCamera = false;
       this.moveTarget = null;
       this.joyX = 0;
       this.joyY = 0;
       this.activeTouchId = null;
+      if (document.pointerLockElement === this.renderer3d.domElement) {
+        try {
+          document.exitPointerLock();
+        } catch {
+          // Ignore pointer lock exit errors
+        }
+      }
     }
   }
 
   public destroy(): void {
     this.destroyed = true;
-    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.softTimerId !== null) {
+      clearTimeout(this.softTimerId);
+      this.softTimerId = null;
+    }
+    if (document.pointerLockElement === this.renderer3d.domElement) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // Ignore
+      }
+    }
     this.detachEvents();
+    this.renderer3d.dispose();
   }
 
   private attachEvents(): void {
+    const el = this.renderer3d.domElement;
     window.addEventListener('keydown', this.boundKeyDown);
     window.addEventListener('keyup', this.boundKeyUp);
-    this.canvas.addEventListener('mousemove', this.boundMouseMove);
-    this.canvas.addEventListener('mousedown', this.boundMouseDown);
+    window.addEventListener('mousemove', this.boundMouseMove);
+    el.addEventListener('mousedown', this.boundMouseDown);
     window.addEventListener('mouseup', this.boundMouseUp);
-    this.canvas.addEventListener('mouseleave', this.boundMouseLeave);
-    this.canvas.addEventListener('contextmenu', this.boundContextMenu);
-    this.canvas.addEventListener('touchstart', this.boundTouchStart, { passive: false });
-    this.canvas.addEventListener('touchmove', this.boundTouchMove, { passive: false });
-    this.canvas.addEventListener('touchend', this.boundTouchEnd);
-    this.canvas.addEventListener('touchcancel', this.boundTouchEnd);
+    document.addEventListener('pointerlockchange', this.boundPointerLockChange);
+    el.addEventListener('contextmenu', this.boundContextMenu);
+    el.addEventListener('touchstart', this.boundTouchStart, { passive: false });
+    el.addEventListener('touchmove', this.boundTouchMove, { passive: false });
+    el.addEventListener('touchend', this.boundTouchEnd);
+    el.addEventListener('touchcancel', this.boundTouchEnd);
     window.addEventListener('resize', this.boundResize);
     window.addEventListener('orientationchange', this.boundResize);
     window.addEventListener(LANDSCAPE_STAGE_RESIZE_EVENT, this.boundResize);
   }
 
   private detachEvents(): void {
+    const el = this.renderer3d.domElement;
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
-    this.canvas.removeEventListener('mousemove', this.boundMouseMove);
-    this.canvas.removeEventListener('mousedown', this.boundMouseDown);
+    window.removeEventListener('mousemove', this.boundMouseMove);
+    el.removeEventListener('mousedown', this.boundMouseDown);
     window.removeEventListener('mouseup', this.boundMouseUp);
-    this.canvas.removeEventListener('mouseleave', this.boundMouseLeave);
-    this.canvas.removeEventListener('contextmenu', this.boundContextMenu);
-    this.canvas.removeEventListener('touchstart', this.boundTouchStart);
-    this.canvas.removeEventListener('touchmove', this.boundTouchMove);
-    this.canvas.removeEventListener('touchend', this.boundTouchEnd);
-    this.canvas.removeEventListener('touchcancel', this.boundTouchEnd);
+    document.removeEventListener('pointerlockchange', this.boundPointerLockChange);
+    el.removeEventListener('contextmenu', this.boundContextMenu);
+    el.removeEventListener('touchstart', this.boundTouchStart);
+    el.removeEventListener('touchmove', this.boundTouchMove);
+    el.removeEventListener('touchend', this.boundTouchEnd);
+    el.removeEventListener('touchcancel', this.boundTouchEnd);
     window.removeEventListener('resize', this.boundResize);
     window.removeEventListener('orientationchange', this.boundResize);
     window.removeEventListener(LANDSCAPE_STAGE_RESIZE_EVENT, this.boundResize);
   }
 
   private resizeCanvas(): void {
-    const parent = this.canvas.parentElement;
-    const width = parent ? parent.clientWidth : window.innerWidth;
-    const height = parent ? parent.clientHeight : window.innerHeight;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.canvas.width = Math.floor(width * dpr);
-    this.canvas.height = Math.floor(height * dpr);
-    this.canvas.style.width = `${width}px`;
-    this.canvas.style.height = `${height}px`;
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.ctx.imageSmoothingEnabled = false;
-  }
-
-  private getViewportSize(): { w: number; h: number } {
-    return {
-      w: this.canvas.clientWidth || window.innerWidth,
-      h: this.canvas.clientHeight || window.innerHeight,
-    };
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+    this.renderer3d.resize(width, height);
   }
 
   private snapCameraToPlayer(): void {
-    const { w, h } = this.getViewportSize();
-    this.camX = this.player.x - w / 2;
-    this.camY = this.player.y - h / 2;
+    this.renderer3d.snapCamera(this.player.x, this.player.y, this.cameraYaw, this.cameraPitch);
+  }
+
+  private handlePointerLockChange(): void {
+    this.pointerLocked = document.pointerLockElement === this.renderer3d.domElement;
+    this.emitHud();
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
     const code = e.code;
     if (code === 'Escape') {
+      if (this.pointerLocked) return; // Let browser release pointer lock first
       this.callbacks.onPauseToggle();
       return;
     }
@@ -743,9 +785,7 @@ export class GameEngine {
       code === 'KeyS' ||
       code === 'KeyD' ||
       code === 'ArrowUp' ||
-      code === 'ArrowDown' ||
-      code === 'ArrowLeft' ||
-      code === 'ArrowRight'
+      code === 'ArrowDown'
     ) {
       this.moveTarget = null;
     }
@@ -758,33 +798,48 @@ export class GameEngine {
   }
 
   private handleMouseMove(e: MouseEvent): void {
+    if (this.paused) return;
     this.isTouchInput = false;
-    const pt = clientToLocal(this.canvas, e.clientX, e.clientY);
-    this.mouseScreenX = pt.x;
-    this.mouseScreenY = pt.y;
-    this.pointerInside = true;
 
-    if (this.mouseDown && !this.paused) {
-      const wx = this.mouseScreenX + this.camX;
-      const wy = this.mouseScreenY + this.camY;
-      this.moveTarget = { x: wx, y: wy, pulse: 0.75 };
+    if (this.pointerLocked) {
+      this.rotateCamera(e.movementX * 0.0028, e.movementY * 0.0022);
+      return;
+    }
+
+    if (this.draggingCamera) {
+      const dx = e.clientX - this.lastMouseX;
+      const dy = e.clientY - this.lastMouseY;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+      this.rotateCamera(dx * 0.0046, dy * 0.0034);
     }
   }
 
   private handleMouseDown(e: MouseEvent): void {
     if (this.paused) return;
     this.isTouchInput = false;
+    this.lastMouseX = e.clientX;
+    this.lastMouseY = e.clientY;
+
     if (e.button === 0) {
-      this.mouseDown = true;
-      const pt = clientToLocal(this.canvas, e.clientX, e.clientY);
-      this.mouseScreenX = pt.x;
-      this.mouseScreenY = pt.y;
-      this.pointerInside = true;
-      const wx = this.mouseScreenX + this.camX;
-      const wy = this.mouseScreenY + this.camY;
-      this.setClickMoveTarget(wx, wy);
+      this.manualFireDown = true;
+      this.draggingCamera = true;
+      this.dragButton = 0;
+      if (!this.pointerLocked && typeof this.renderer3d.domElement.requestPointerLock === 'function') {
+        try {
+          const p = this.renderer3d.domElement.requestPointerLock() as unknown as Promise<void> | undefined;
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch {
+          // Iframe or browser declined pointer lock — drag-to-look stays active seamlessly
+        }
+      }
     } else if (e.button === 2) {
-      this.tryDodgeRoll();
+      if (this.pointerLocked) {
+        this.tryDodgeRoll();
+      } else {
+        this.draggingCamera = true;
+        this.dragButton = 2;
+      }
     }
   }
 
@@ -792,15 +847,10 @@ export class GameEngine {
     if (this.paused || e.changedTouches.length === 0) return;
     e.preventDefault();
     this.isTouchInput = true;
-    this.pointerInside = false;
     const touch = e.changedTouches[0];
     this.activeTouchId = touch.identifier;
-    const pt = clientToLocal(this.canvas, touch.clientX, touch.clientY);
-    this.mouseScreenX = pt.x;
-    this.mouseScreenY = pt.y;
-    const wx = this.mouseScreenX + this.camX;
-    const wy = this.mouseScreenY + this.camY;
-    this.setClickMoveTarget(wx, wy);
+    this.lastTouchX = touch.clientX;
+    this.lastTouchY = touch.clientY;
   }
 
   private handleTouchMove(e: TouchEvent): void {
@@ -809,16 +859,11 @@ export class GameEngine {
     for (let i = 0; i < e.changedTouches.length; i++) {
       const touch = e.changedTouches[i];
       if (touch.identifier === this.activeTouchId) {
-        const pt = clientToLocal(this.canvas, touch.clientX, touch.clientY);
-        this.mouseScreenX = pt.x;
-        this.mouseScreenY = pt.y;
-        const wx = this.mouseScreenX + this.camX;
-        const wy = this.mouseScreenY + this.camY;
-        this.moveTarget = {
-          x: Math.max(-MAX_WORLD_PX, Math.min(MAX_WORLD_PX, wx)),
-          y: Math.max(-MAX_WORLD_PX, Math.min(MAX_WORLD_PX, wy)),
-          pulse: 0.75,
-        };
+        const dx = touch.clientX - this.lastTouchX;
+        const dy = touch.clientY - this.lastTouchY;
+        this.lastTouchX = touch.clientX;
+        this.lastTouchY = touch.clientY;
+        this.rotateCamera(dx * 0.0062, dy * 0.0044);
         break;
       }
     }
@@ -834,55 +879,26 @@ export class GameEngine {
     }
   }
 
-  private setClickMoveTarget(wx: number, wy: number): void {
-    let interactTarget: ClickMoveTarget['interactTarget'];
-
-    for (const npc of NPCS) {
-      const nx = npc.tileX * TILE_SIZE + TILE_SIZE / 2;
-      const ny = npc.tileY * TILE_SIZE + TILE_SIZE / 2;
-      if (Math.hypot(wx - nx, wy - ny) < 40) {
-        if (Math.hypot(this.player.x - nx, this.player.y - ny) < 88) {
-          this.moveTarget = null;
-          this.callbacks.onOpenNpc(npc.id);
-          return;
-        }
-        interactTarget = { kind: 'npc', id: npc.id };
-        wx = nx;
-        wy = ny + 26;
-        break;
-      }
-    }
-
-    if (!interactTarget) {
-      for (const lm of EARTH_LANDMARKS) {
-        const lx = lm.tileX * TILE_SIZE + TILE_SIZE / 2;
-        const ly = lm.tileY * TILE_SIZE + TILE_SIZE / 2;
-        if (Math.hypot(wx - lx, wy - ly) < 42) {
-          interactTarget = { kind: 'landmark', id: lm.id };
-          wx = lx;
-          wy = ly + 22;
-          break;
-        }
-      }
-    }
-
-    this.moveTarget = {
-      x: Math.max(-MAX_WORLD_PX, Math.min(MAX_WORLD_PX, wx)),
-      y: Math.max(-MAX_WORLD_PX, Math.min(MAX_WORLD_PX, wy)),
-      pulse: 0,
-      interactTarget,
-    };
-  }
-
   private handleMouseUp(): void {
-    this.mouseDown = false;
-  }
-
-  private handleMouseLeave(): void {
-    this.pointerInside = false;
+    if (this.dragButton === 0) {
+      this.manualFireDown = false;
+    }
+    this.draggingCamera = false;
+    this.dragButton = -1;
   }
 
   // --- PUBLIC ACTIONS FROM REACT UI ---
+
+  public rotateCamera(deltaYaw: number, deltaPitch: number): void {
+    this.cameraYaw += deltaYaw;
+    if (this.cameraYaw > Math.PI * 2) this.cameraYaw -= Math.PI * 2;
+    if (this.cameraYaw < -Math.PI * 2) this.cameraYaw += Math.PI * 2;
+    this.cameraPitch = Math.max(-0.22, Math.min(0.62, this.cameraPitch + deltaPitch));
+  }
+
+  public setManualFire(down: boolean): void {
+    this.manualFireDown = down;
+  }
 
   public setVirtualJoystick(dx: number, dy: number): void {
     this.isTouchInput = true;
@@ -906,8 +922,8 @@ export class GameEngine {
     soundEngine.playUiClick();
     this.pushToast(
       this.autoFireEnabled
-        ? `Bật chế độ Auto: tự bắn & tự ném lựu đạn mỗi ${this.getAutoGrenadeInterval().toFixed(1)}s.`
-        : 'Tắt chế độ Auto.',
+        ? `Bật chế độ Auto: tự khóa mục tiêu & tự ném lựu đạn mỗi ${this.getAutoGrenadeInterval().toFixed(1)}s.`
+        : 'Tắt chế độ Auto — bắn thủ công theo tâm ngắm 3D.',
       'info'
     );
     this.emitHud();
@@ -993,20 +1009,16 @@ export class GameEngine {
     if (this.grenades <= 0 || this.grenadeCooldown > 0) return;
     this.grenades -= 1;
     this.grenadeCooldown = 0.85;
+    const target = this.findBestTpsTarget(this.player.x, this.player.y, 330, false, 0.7);
     let tx: number;
     let ty: number;
-    if (this.isTouchInput) {
-      const nearest = this.findClosestEnemyToCursor(this.player.x, this.player.y, 320, false);
-      if (nearest) {
-        tx = nearest.x;
-        ty = nearest.y;
-      } else {
-        tx = this.player.x + Math.cos(this.player.aimAngle) * 185;
-        ty = this.player.y + Math.sin(this.player.aimAngle) * 185;
-      }
+    if (target) {
+      tx = target.x;
+      ty = target.y;
     } else {
-      tx = this.mouseWorldX;
-      ty = this.mouseWorldY;
+      const aimAngle = this.cameraYaw - Math.PI / 2;
+      tx = this.player.x + Math.cos(aimAngle) * 210;
+      ty = this.player.y + Math.sin(aimAngle) * 210;
     }
 
     this.launchGrenadeAt(tx, ty);
@@ -1456,6 +1468,10 @@ export class GameEngine {
     if (!lm) return false;
     if (lm.id !== 'lm_base' && !this.discoveredLandmarks.has(lm.id)) return false;
 
+    this.activeDungeon = null;
+    this.dungeonChestAvailable = false;
+    this.arenaActive = false;
+
     this.player.x = lm.tileX * TILE_SIZE + TILE_SIZE / 2;
     this.player.y = (lm.tileY + 1) * TILE_SIZE + TILE_SIZE / 2;
     this.drone.x = this.player.x - 36;
@@ -1483,8 +1499,143 @@ export class GameEngine {
     return true;
   }
 
+  public enterDungeon(dungeonId: string): boolean {
+    const dCfg = getActiveSystemConfig().dungeons.items.find((d) => d.id === dungeonId);
+    if (!dCfg) return false;
+
+    if (this.arenaActive) {
+      this.arenaActive = false;
+    }
+
+    if (!this.activeDungeon) {
+      this.preDungeonPos = {
+        x: (dCfg.portalTileX + 0.5) * TILE_SIZE,
+        y: (dCfg.portalTileY + 3.2) * TILE_SIZE,
+      };
+    }
+
+    const layout = buildDungeonArenaLayout(dCfg);
+    this.activeDungeon = layout;
+    this.dungeonRoom = 0;
+    this.dungeonRoomCooldown = 1.1;
+    this.dungeonBossSpawned = false;
+    this.dungeonCleared = false;
+    this.dungeonChestAvailable = false;
+
+    this.player.x = layout.spawnX;
+    this.player.y = layout.spawnY;
+    this.drone.x = this.player.x - 34;
+    this.drone.y = this.player.y - 20;
+    this.drone.lootingPickupId = null;
+    this.drone.lootTargetX = null;
+    this.drone.lootTargetY = null;
+    this.robotDog.x = this.player.x + 34;
+    this.robotDog.y = this.player.y + 16;
+
+    this.cameraYaw = 0; // Face North down the cavern corridor
+    this.cameraPitch = 0.2;
+    this.player.aimAngle = -Math.PI / 2;
+
+    this.moveTarget = null;
+    this.enemies = [];
+    this.projectiles = [];
+    this.liveGrenades = [];
+    this.telegraphs = [];
+    this.pickups = [];
+    this.activeBoss = null;
+    this.activeAirDrop = null;
+    this.activeConvoyEnemyId = null;
+
+    this.snapCameraToPlayer();
+    soundEngine.playBossWarning();
+    this.pushToast(
+      `BƯỚC VÀO BÍ CẢNH: ${dCfg.name} (Lv.${dCfg.recommendedLevel} · ${dCfg.rooms} phòng + Boss)!`,
+      'warning'
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public leaveDungeon(): void {
+    if (!this.activeDungeon) return;
+    const caveName = this.activeDungeon.config.name;
+    this.activeDungeon = null;
+    this.dungeonRoom = 0;
+    this.dungeonBossSpawned = false;
+    this.dungeonCleared = false;
+    this.dungeonChestAvailable = false;
+
+    this.player.x = this.preDungeonPos.x;
+    this.player.y = this.preDungeonPos.y;
+    this.drone.x = this.player.x - 36;
+    this.drone.y = this.player.y - 24;
+    this.drone.lootingPickupId = null;
+    this.robotDog.x = this.player.x + 36;
+    this.robotDog.y = this.player.y + 18;
+    this.moveTarget = null;
+    this.enemies = [];
+    this.projectiles = [];
+    this.liveGrenades = [];
+    this.telegraphs = [];
+    this.activeBoss = null;
+    this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.25));
+    this.stamina = this.maxStamina;
+    this.snapCameraToPlayer();
+    soundEngine.playHeal();
+    this.pushToast(`Đã rời khỏi ${caveName} về Địa Cầu.`, 'info');
+    this.saveNow();
+    this.emitHud();
+  }
+
+  public openDungeonChest(): boolean {
+    if (!this.activeDungeon || !this.dungeonChestAvailable) return false;
+    const dCfg = this.activeDungeon.config;
+    const globalD = getActiveSystemConfig().dungeons;
+    this.dungeonChestAvailable = false;
+
+    const cx = this.activeDungeon.chestX;
+    const cy = this.activeDungeon.chestY;
+    soundEngine.playLevelUp();
+    this.spawnRingParticle(cx, cy, '#FBBF24', 120);
+    this.spawnSparkBurst(cx, cy, '#FDE047', 30);
+
+    const rewardLv = Math.max(this.level, dCfg.recommendedLevel);
+    const scrapAmt = Math.round(
+      135 * Math.pow(1.062, rewardLv - 1) * dCfg.scrapBonusMult * globalD.dungeonLootMult
+    );
+    this.spawnPickup(cx, cy, 'scrap', scrapAmt);
+    this.spawnPickup(cx - 24, cy + 12, 'magnet', 1);
+
+    const themeBiome: BiomeId =
+      dCfg.theme === 'frost_sanctum'
+        ? 'SIBERIA'
+        : dCfg.theme === 'magma_core'
+        ? 'ANDES_VOLCANO'
+        : dCfg.theme === 'crimson_bunker'
+        ? 'TOKYO_RUINS'
+        : dCfg.theme === 'crystal_cavern'
+        ? 'SAHARA'
+        : 'AMAZON';
+
+    const item1 = generateGearDrop(rewardLv, undefined, dCfg.guaranteedRarity, 38, themeBiome);
+    const item2 = generateGearDrop(rewardLv + 2, undefined, undefined, 45, themeBiome);
+    this.spawnPickup(cx + 22, cy - 12, 'gear', 1, item1);
+    this.spawnPickup(cx - 18, cy - 16, 'gear', 1, item2);
+
+    this.pushToast(
+      `MỞ RƯƠNG BÍ CẢNH ${dCfg.name.toUpperCase()}! Nhận +${scrapAmt.toLocaleString()} Scrap, Trang bị ${RARITY_CONFIG[dCfg.guaranteedRarity].label} & Thẻ Kỹ Năng!`,
+      'quest'
+    );
+    this.saveNow();
+    this.queuePerkDraft(true);
+    this.emitHud();
+    return true;
+  }
+
   public respawnAtBase(): void {
     this.arenaActive = false;
+    this.activeDungeon = null;
+    this.dungeonChestAvailable = false;
     const base = EARTH_LANDMARKS[0];
     this.player.x = base.tileX * TILE_SIZE;
     this.player.y = base.tileY * TILE_SIZE + 32;
@@ -1503,6 +1654,8 @@ export class GameEngine {
     this.projectiles = [];
     this.telegraphs = [];
     this.activeBoss = null;
+    this.cameraYaw = Math.PI * 0.72;
+    this.cameraPitch = 0.22;
     this.snapCameraToPlayer();
     soundEngine.playHeal();
     this.pushToast('Đã hồi sinh tại Căn Cứ Địa Cầu (giữ nguyên toàn bộ cấp & trang bị).', 'info');
@@ -1595,18 +1748,29 @@ export class GameEngine {
     if (this.player.hitFlash > 0) this.player.hitFlash -= dt;
     if (this.player.muzzleFlash > 0) this.player.muzzleFlash -= dt;
 
-    this.mouseWorldX = this.mouseScreenX + this.camX;
-    this.mouseWorldY = this.mouseScreenY + this.camY;
+    // Decay TPS recoil & hit-marker cleanly
+    this.recoilPitch = Math.max(0, this.recoilPitch - dt * 0.42);
+    this.recoilSpread = Math.max(0, this.recoilSpread - dt * 3.4);
+    this.hitMarkerAlpha = Math.max(0, this.hitMarkerAlpha - dt * 4.5);
+
+    // Keyboard camera turn support (ArrowLeft / ArrowRight)
+    const keyTurnSpeed = 2.15;
+    if (this.keys.has('ArrowLeft')) this.rotateCamera(-keyTurnSpeed * dt, 0);
+    if (this.keys.has('ArrowRight')) this.rotateCamera(keyTurnSpeed * dt, 0);
 
     this.updatePlayerMovement(dt);
     this.updateGearSetPassives(dt);
     this.updateOverdriveAndCombo(dt);
-    this.updateRegionAndDiscovery(dt);
-    if (this.arenaActive) {
-      this.updateEndlessArena(dt);
+    if (this.activeDungeon) {
+      this.updateActiveDungeon(dt);
     } else {
-      this.updateDynamicSpawner(dt);
-      this.updateWorldEvents(dt);
+      this.updateRegionAndDiscovery(dt);
+      if (this.arenaActive) {
+        this.updateEndlessArena(dt);
+      } else {
+        this.updateDynamicSpawner(dt);
+        this.updateWorldEvents(dt);
+      }
     }
     this.updatePlayerCombat();
     this.updateCompanions(dt);
@@ -1616,7 +1780,6 @@ export class GameEngine {
     this.updateTelegraphs(dt);
     this.updatePickups(dt);
     this.updateParticlesAndTexts(dt);
-    this.updateCamera(dt);
     this.updateInteractPrompt();
 
     this.autosaveTimer += dt;
@@ -1626,7 +1789,7 @@ export class GameEngine {
     }
 
     this.hudEmitTimer += dt;
-    if (this.hudEmitTimer >= 0.1) {
+    if (this.hudEmitTimer >= 0.09) {
       this.hudEmitTimer = 0;
       this.emitHud();
     }
@@ -1638,7 +1801,7 @@ export class GameEngine {
       if (this.player.afterimages[i].alpha <= 0) this.player.afterimages.splice(i, 1);
     }
 
-    const baseSpeed = (182 + this.attributes.agility * 3.5) * (1 + this.speedBonusPct / 100);
+    const baseSpeed = (186 + this.attributes.agility * 3.5) * (1 + this.speedBonusPct / 100);
 
     if (this.player.isRolling) {
       this.player.rollTimer -= dt;
@@ -1662,8 +1825,8 @@ export class GameEngine {
     let iy = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) iy -= 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) iy += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
+    if (this.keys.has('KeyA')) ix -= 1;
+    if (this.keys.has('KeyD')) ix += 1;
 
     const joyMag = Math.hypot(this.joyX, this.joyY);
     if (ix === 0 && iy === 0 && joyMag > 0.08) {
@@ -1675,57 +1838,37 @@ export class GameEngine {
       this.moveTarget = null;
       const len = Math.hypot(ix, iy);
       const scale = len > 1 ? 1 / len : 1;
-      const vx = ix * scale;
-      const vy = iy * scale;
-      this.moveEntityWithCollision(this.player, vx * baseSpeed * dt, vy * baseSpeed * dt, 11);
+      const rightInput = ix * scale;
+      const forwardInput = -iy * scale; // W / joystick-up is forward!
+
+      // Camera-relative TPS movement vectors in simulation (x, y)
+      const fwdX = Math.sin(this.cameraYaw);
+      const fwdY = -Math.cos(this.cameraYaw);
+      const rightX = Math.cos(this.cameraYaw);
+      const rightY = Math.sin(this.cameraYaw);
+
+      const moveX = fwdX * forwardInput + rightX * rightInput;
+      const moveY = fwdY * forwardInput + rightY * rightInput;
+
+      this.moveEntityWithCollision(this.player, moveX * baseSpeed * dt, moveY * baseSpeed * dt, 11);
       this.player.isMoving = true;
       this.player.walkCycle += dt * (1 + this.speedBonusPct / 140);
-      if (this.isTouchInput && this.playerAttackingTimer <= 0) {
-        this.player.aimAngle = Math.atan2(vy, vx);
-      }
-    } else if (this.moveTarget) {
-      this.moveTarget.pulse = Math.min(1, this.moveTarget.pulse + dt * 2.6);
-      const dx = this.moveTarget.x - this.player.x;
-      const dy = this.moveTarget.y - this.player.y;
-      const dist = Math.hypot(dx, dy);
-      const arrivalRadius = this.moveTarget.interactTarget ? 28 : 10;
-
-      if (dist <= arrivalRadius) {
-        const pending = this.moveTarget.interactTarget;
-        this.moveTarget = null;
-        this.player.isMoving = false;
-        if (pending) {
-          if (pending.kind === 'npc') {
-            this.callbacks.onOpenNpc(pending.id);
-          } else {
-            this.interactWithLandmark(pending.id);
-          }
-        }
-      } else {
-        const stepDist = Math.min(dist, baseSpeed * dt);
-        const prevX = this.player.x;
-        const prevY = this.player.y;
-        this.moveEntityWithCollision(
-          this.player,
-          (dx / dist) * stepDist,
-          (dy / dist) * stepDist,
-          11
-        );
-        const moved = Math.hypot(this.player.x - prevX, this.player.y - prevY);
-        if (moved < stepDist * 0.14 && !this.mouseDown) {
-          this.moveTarget = null;
-          this.player.isMoving = false;
-        } else {
-          this.player.isMoving = true;
-          this.player.walkCycle += dt * (1 + this.speedBonusPct / 140);
-        }
-      }
     } else {
       this.player.isMoving = false;
     }
 
-    // Clamp to Arena boundary or Earth World Rim
-    if (this.arenaActive) {
+    // Clamp to Active Bí Cảnh, Arena boundary, or Earth World Rim
+    if (this.activeDungeon) {
+      const margin = 20;
+      this.player.x = Math.max(
+        -this.activeDungeon.halfWidth + margin,
+        Math.min(this.activeDungeon.halfWidth - margin, this.player.x)
+      );
+      this.player.y = Math.max(
+        -this.activeDungeon.halfLength + margin,
+        Math.min(this.activeDungeon.halfLength - margin, this.player.y)
+      );
+    } else if (this.arenaActive) {
       const adx = this.player.x - this.arenaCenterX;
       const ady = this.player.y - this.arenaCenterY;
       const adist = Math.hypot(adx, ady);
@@ -1761,23 +1904,28 @@ export class GameEngine {
     this.player.invulnTimer = 0.34;
     this.moveTarget = null;
 
-    let dx = 0;
-    let dy = 0;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) dy -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) dy += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) dx -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) dx += 1;
-    if (dx === 0 && dy === 0 && Math.hypot(this.joyX, this.joyY) > 0.1) {
-      dx = this.joyX;
-      dy = this.joyY;
+    let ix = 0;
+    let iy = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) iy -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) iy += 1;
+    if (this.keys.has('KeyA')) ix -= 1;
+    if (this.keys.has('KeyD')) ix += 1;
+    if (ix === 0 && iy === 0 && Math.hypot(this.joyX, this.joyY) > 0.1) {
+      ix = this.joyX;
+      iy = this.joyY;
     }
 
-    this.player.rollAngle =
-      dx !== 0 || dy !== 0
-        ? Math.atan2(dy, dx)
-        : this.isTouchInput
-        ? this.player.aimAngle
-        : Math.atan2(this.mouseWorldY - this.player.y, this.mouseWorldX - this.player.x);
+    if (ix !== 0 || iy !== 0) {
+      const fwdX = Math.sin(this.cameraYaw);
+      const fwdY = -Math.cos(this.cameraYaw);
+      const rightX = Math.cos(this.cameraYaw);
+      const rightY = Math.sin(this.cameraYaw);
+      const mx = fwdX * -iy + rightX * ix;
+      const my = fwdY * -iy + rightY * ix;
+      this.player.rollAngle = Math.atan2(my, mx);
+    } else {
+      this.player.rollAngle = this.cameraYaw - Math.PI / 2;
+    }
     soundEngine.playDash();
     this.spawnDustBurst(prevX, prevY, 6);
 
@@ -2105,14 +2253,128 @@ export class GameEngine {
     }
   }
 
-  // --- DYNAMIC STREAMING MONSTER SPAWNER ---
+  // --- BÍ CẢNH (HANG ĐỘNG) INSTANCE LOOP ---
+
+  private updateActiveDungeon(dt: number): void {
+    const layout = this.activeDungeon;
+    if (!layout) return;
+    const dCfg = layout.config;
+    const globalD = getActiveSystemConfig().dungeons;
+
+    this.currentZoneLevel = Math.max(1, dCfg.recommendedLevel + Math.floor(dCfg.difficultyBonus / 5));
+
+    // Gentle tactical regen inside cleared cave
+    this.baseRegenTimer += dt;
+    if (this.baseRegenTimer >= 0.6 && this.hp < this.maxHp && this.hp > 0) {
+      this.baseRegenTimer = 0;
+      const rate = this.dungeonCleared ? 0.08 : 0.008;
+      this.hp = Math.min(this.maxHp, this.hp + Math.max(1, Math.round(this.maxHp * rate)));
+    }
+
+    if (this.enemies.length > 0) return;
+
+    if (this.dungeonBossSpawned) {
+      if (!this.dungeonCleared) {
+        this.dungeonCleared = true;
+        this.dungeonChestAvailable = true;
+        this.clearedDungeons.add(dCfg.id);
+        this.spawnPickup(layout.chestX, layout.chestY + 28, 'magnet', 1);
+        soundEngine.playLevelUp();
+        this.spawnRingParticle(layout.chestX, layout.chestY, '#FBBF24', 110);
+        this.pushToast(
+          `CHINH PHỤC BÍ CẢNH ${dCfg.name.toUpperCase()}! Hãy tiến tới Rương Kho Báu Hoàng Kim [E]!`,
+          'quest'
+        );
+        this.saveNow();
+        this.emitHud();
+      }
+      return;
+    }
+
+    this.dungeonRoomCooldown -= dt;
+    if (this.dungeonRoomCooldown > 0) return;
+
+    if (this.dungeonRoom < dCfg.rooms) {
+      this.dungeonRoom += 1;
+      this.spawnDungeonRoomWave(layout, this.dungeonRoom);
+      this.dungeonRoomCooldown = 1.6;
+      this.emitHud();
+    } else {
+      // Final Chamber Boss!
+      this.dungeonBossSpawned = true;
+      const bossLv = Math.min(getMaxLevel(), Math.max(1, dCfg.recommendedLevel + dCfg.rooms));
+      const isOverlord = dCfg.theme === 'magma_core' || dCfg.recommendedLevel >= 55;
+      this.spawnEnemy(isOverlord ? 'rim_overlord' : 'zone_boss', bossLv, layout.bossX, layout.bossY, true);
+      const boss = this.enemies[this.enemies.length - 1];
+      if (boss) {
+        boss.isBoss = true;
+        boss.bossPhase = 1;
+        boss.maxHp = Math.round(boss.maxHp * globalD.dungeonBossHpMult);
+        boss.hp = boss.maxHp;
+        boss.damage = Math.round(boss.damage * globalD.dungeonBossDamageMult);
+        boss.scrapReward = Math.round(boss.scrapReward * dCfg.scrapBonusMult * globalD.dungeonLootMult);
+        boss.bossName = `THỦ LĨNH ${dCfg.name}`.toUpperCase();
+        boss.bossTitle = `Thủ Lĩnh ${dCfg.name} · Lv.${bossLv}`;
+        boss.portrait = ASSETS.portraitBossFalcon;
+      }
+      soundEngine.playBossWarning();
+      this.pushToast(`CẢNH BÁO BOSS BÍ CẢNH: Thủ Lĩnh ${dCfg.name} (Lv.${bossLv}) xuất hiện!`, 'warning');
+      this.emitHud();
+    }
+  }
+
+  private spawnDungeonRoomWave(layout: DungeonArenaLayout, roomIdx: number): void {
+    const dCfg = layout.config;
+    const globalD = getActiveSystemConfig().dungeons;
+    const waveLv = Math.min(getMaxLevel(), Math.max(1, dCfg.recommendedLevel + roomIdx - 1));
+    const themePool: Record<typeof dCfg.theme, EnemyKind[]> = {
+      stone_cave: ['soldier', 'flamer', 'sniper', 'heavy_mech'],
+      crystal_cavern: ['sniper', 'frost_golem', 'flamer', 'turret'],
+      crimson_bunker: ['turret', 'heavy_mech', 'sniper', 'soldier'],
+      frost_sanctum: ['frost_golem', 'sniper', 'heavy_mech', 'turret'],
+      magma_core: ['magma_tank', 'flamer', 'heavy_mech', 'sniper'],
+    };
+    const pool = themePool[dCfg.theme];
+    const count = dCfg.enemiesPerRoom;
+
+    // Progress deeper toward the boss chamber with each room
+    const progress = roomIdx / Math.max(1, dCfg.rooms);
+    const centerY = layout.spawnY - progress * (layout.halfLength * 1.42);
+
+    for (let i = 0; i < count; i++) {
+      let sx = 0;
+      let sy = centerY;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const rx = (Math.random() - 0.5) * (layout.halfWidth * 1.5);
+        const ry = centerY + (Math.random() - 0.5) * 210;
+        const clampedY = Math.max(-layout.halfLength + 55, Math.min(layout.halfLength - 90, ry));
+        if (!collidesDungeonArena(layout, rx, clampedY, 22)) {
+          sx = rx;
+          sy = clampedY;
+          break;
+        }
+      }
+      const kind = pool[Math.floor(Math.random() * pool.length)];
+      const isElite = i === 0 || (roomIdx >= 2 && i % 4 === 0);
+      this.spawnEnemy(kind, waveLv, sx, sy, isElite);
+      const mob = this.enemies[this.enemies.length - 1];
+      if (mob) {
+        mob.scrapReward = Math.round(mob.scrapReward * dCfg.scrapBonusMult * globalD.dungeonLootMult * 0.75);
+      }
+    }
+
+    soundEngine.playAirdrop();
+    this.pushToast(`Bí Cảnh — Phòng ${roomIdx}/${dCfg.rooms}: ${count} kẻ địch xuất hiện!`, 'warning');
+  }
+
+  // --- DYNAMIC STREAMING MONSTER SPAWNER (20% OVERWORLD PATROL DENSITY) ---
 
   private updateDynamicSpawner(dt: number): void {
     this.spawnCheckTimer -= dt;
     if (this.spawnCheckTimer > 0) return;
-    this.spawnCheckTimer = 0.55;
+    this.spawnCheckTimer = 0.65;
 
-    // Despawn regular enemies far from player so action stays dense around player
+    // Despawn regular enemies far from player
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       const dist = Math.hypot(e.x - this.player.x, e.y - this.player.y);
@@ -2121,7 +2383,9 @@ export class GameEngine {
       }
     }
 
-    const worldCfg = getActiveSystemConfig().world;
+    const sysCfg = getActiveSystemConfig();
+    const worldCfg = sysCfg.world;
+    const patrolDensity = sysCfg.dungeons.overworldPatrolDensity;
     const playerDistTiles = Math.hypot(this.player.x / TILE_SIZE, this.player.y / TILE_SIZE);
     if (playerDistTiles < worldCfg.safeBaseRadiusTiles) return; // Safe inside Earth Base perimeter
 
@@ -2140,11 +2404,13 @@ export class GameEngine {
       }
     }
 
-    const targetMobCount = Math.min(worldCfg.maxMobCap, worldCfg.baseMobCap + Math.floor(this.currentZoneLevel / 14));
+    if (patrolDensity <= 0) return;
+    const rawCap = Math.min(worldCfg.maxMobCap, worldCfg.baseMobCap + Math.floor(this.currentZoneLevel / 14));
+    const targetMobCount = Math.max(1, Math.round(rawCap * patrolDensity));
     const currentRegulars = this.enemies.filter((e) => !e.isBoss).length;
     if (currentRegulars >= targetMobCount) return;
 
-    const toSpawn = Math.min(3, targetMobCount - currentRegulars);
+    const toSpawn = Math.min(2, targetMobCount - currentRegulars);
     for (let k = 0; k < toSpawn; k++) {
       this.trySpawnBiomeEnemy();
     }
@@ -2288,7 +2554,42 @@ export class GameEngine {
     this.pushToast(`CẢNH BÁO: ${boss.bossName} (Lv.${level}) xuất hiện!`, 'warning');
   }
 
-  // --- PLAYER & COMPANION COMBAT + DRONE AUTO-LOOT ---
+  // --- PLAYER & COMPANION COMBAT (3D TPS) + DRONE AUTO-LOOT ---
+
+  private findBestTpsTarget(
+    originX: number,
+    originY: number,
+    maxRange: number,
+    requireLineOfSight: boolean,
+    maxConeRad = Math.PI
+  ): LiveEnemy | null {
+    let best: LiveEnemy | null = null;
+    let bestScore = Infinity;
+    const camAim = this.cameraYaw - Math.PI / 2;
+
+    for (const e of this.enemies) {
+      const dx = e.x - originX;
+      const dy = e.y - originY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxRange) continue;
+      if (requireLineOfSight && !this.hasLineOfSight(originX, originY, e.x, e.y)) continue;
+
+      const angToEnemy = Math.atan2(dy, dx);
+      let diff = angToEnemy - camAim;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      const absDiff = Math.abs(diff);
+      if (absDiff > maxConeRad) continue;
+
+      // Strongly favor enemies aligned with TPS crosshair, with mild distance preference
+      const score = absDiff * 340 + dist * 0.55;
+      if (score < bestScore) {
+        bestScore = score;
+        best = e;
+      }
+    }
+    return best;
+  }
 
   private findClosestEnemyToCursor(
     originX: number,
@@ -2296,24 +2597,7 @@ export class GameEngine {
     maxRange: number,
     requireLineOfSight: boolean
   ): LiveEnemy | null {
-    let best: LiveEnemy | null = null;
-    let bestCursorDist = Infinity;
-
-    const priorityX = this.isTouchInput && !this.moveTarget ? this.player.x : this.mouseWorldX;
-    const priorityY = this.isTouchInput && !this.moveTarget ? this.player.y : this.mouseWorldY;
-
-    for (const e of this.enemies) {
-      const distFromOrigin = Math.hypot(e.x - originX, e.y - originY);
-      if (distFromOrigin > maxRange) continue;
-      if (requireLineOfSight && !this.hasLineOfSight(originX, originY, e.x, e.y)) continue;
-
-      const cursorDist = Math.hypot(e.x - priorityX, e.y - priorityY);
-      if (cursorDist < bestCursorDist) {
-        bestCursorDist = cursorDist;
-        best = e;
-      }
-    }
-    return best;
+    return this.findBestTpsTarget(originX, originY, maxRange, requireLineOfSight, Math.PI);
   }
 
   private hasLineOfSight(x1: number, y1: number, x2: number, y2: number): boolean {
@@ -2325,35 +2609,49 @@ export class GameEngine {
       const t = i / steps;
       const sx = x1 + dx * t;
       const sy = y1 + dy * t;
-      const tile = this.world.getTile(Math.floor(sx / TILE_SIZE), Math.floor(sy / TILE_SIZE));
-      if (blocksBulletsTile(tile)) return false;
+      if (this.activeDungeon) {
+        if (blocksBulletsDungeonArena(this.activeDungeon, sx, sy)) return false;
+      } else {
+        const tile = this.world.getTile(Math.floor(sx / TILE_SIZE), Math.floor(sy / TILE_SIZE));
+        if (blocksBulletsTile(tile)) return false;
+      }
     }
     return true;
   }
 
   private updatePlayerCombat(): void {
     const wDef = getWeaponConfig(this.activeWeapon);
-    const autoTarget = this.autoFireEnabled
-      ? this.findClosestEnemyToCursor(this.player.x, this.player.y, wDef.range, true)
-      : null;
+    const camAim = this.cameraYaw - Math.PI / 2;
 
-    if (autoTarget) {
-      this.player.aimAngle = Math.atan2(
-        autoTarget.y - (this.player.y - 16),
-        autoTarget.x - this.player.x
-      );
+    // Crosshair aim-assist cone for manual firing, wider lock cone when Auto-Fire is ON
+    const crosshairTarget = this.findBestTpsTarget(this.player.x, this.player.y, wDef.range, true, 0.34);
+    const autoTarget = this.autoFireEnabled
+      ? crosshairTarget ?? this.findBestTpsTarget(this.player.x, this.player.y, wDef.range, true, Math.PI)
+      : crosshairTarget;
+
+    this.lastLockedEnemyId = autoTarget ? autoTarget.id : null;
+
+    if (this.manualFireDown) {
+      if (crosshairTarget) {
+        this.player.aimAngle = Math.atan2(crosshairTarget.y - this.player.y, crosshairTarget.x - this.player.x);
+      } else {
+        this.player.aimAngle = camAim;
+      }
       if (!this.player.isRolling && this.fireCooldown <= 0) {
         this.fireActiveWeapon();
       }
-    } else if (this.pointerInside) {
-      this.player.aimAngle = Math.atan2(
-        this.mouseWorldY - (this.player.y - 16),
-        this.mouseWorldX - this.player.x
-      );
+    } else if (this.autoFireEnabled && autoTarget) {
+      this.player.aimAngle = Math.atan2(autoTarget.y - this.player.y, autoTarget.x - this.player.x);
+      if (!this.player.isRolling && this.fireCooldown <= 0) {
+        this.fireActiveWeapon();
+      }
+    } else {
+      // Smoothly orient commando forward along TPS camera look direction
+      this.player.aimAngle = camAim;
     }
 
     if (this.autoFireEnabled && !this.player.isRolling && this.autoGrenadeTimer <= 0) {
-      const grenadeTarget = this.findClosestEnemyToCursor(this.player.x, this.player.y, 320, false);
+      const grenadeTarget = this.findBestTpsTarget(this.player.x, this.player.y, 320, false, Math.PI);
       if (grenadeTarget) {
         this.launchGrenadeAt(grenadeTarget.x, grenadeTarget.y);
         this.autoGrenadeTimer = this.getAutoGrenadeInterval();
@@ -2388,6 +2686,9 @@ export class GameEngine {
     this.fireCooldown = fireInterval;
     this.player.muzzleFlash = 0.065;
     this.playerAttackingTimer = 0.48;
+    // Crisp TPS recoil punch & reticle expansion
+    this.recoilPitch = Math.min(0.08, this.recoilPitch + (this.activeWeapon === 'S' ? 0.045 : this.activeWeapon === 'L' ? 0.035 : 0.018));
+    this.recoilSpread = Math.min(1, this.recoilSpread + (this.activeWeapon === 'S' ? 0.48 : 0.22));
     soundEngine.playShoot(this.activeWeapon);
 
     const extraBarrels = isEvolved && (this.activeWeapon === 'R' || this.activeWeapon === 'L') ? 1 : 0;
@@ -2998,8 +3299,10 @@ export class GameEngine {
         continue;
       }
 
-      const tile = this.world.getTile(Math.floor(b.x / TILE_SIZE), Math.floor(b.y / TILE_SIZE));
-      if (blocksBulletsTile(tile)) {
+      const blocked = this.activeDungeon
+        ? blocksBulletsDungeonArena(this.activeDungeon, b.x, b.y)
+        : blocksBulletsTile(this.world.getTile(Math.floor(b.x / TILE_SIZE), Math.floor(b.y / TILE_SIZE)));
+      if (blocked) {
         this.spawnSparkBurst(b.x, b.y, b.color, 4);
         this.projectiles.splice(i, 1);
         continue;
@@ -3231,6 +3534,8 @@ export class GameEngine {
 
     e.hp -= finalAmt;
     e.hitFlash = 0.09;
+    this.hitMarkerAlpha = 1;
+    this.hitMarkerCrit = crit;
     soundEngine.playHit(crit);
     this.spawnSparkBurst(e.x, e.y - 12, crit ? '#FDE047' : '#F87171', crit ? 6 : 3);
     this.spawnDamageText(
@@ -3565,10 +3870,45 @@ export class GameEngine {
   // --- INTERACTION & PARTICLES ---
 
   private updateInteractPrompt(): void {
+    if (this.activeDungeon) {
+      if (this.dungeonChestAvailable) {
+        const dChest = Math.hypot(
+          this.player.x - this.activeDungeon.chestX,
+          this.player.y - this.activeDungeon.chestY
+        );
+        if (dChest < 92) {
+          this.interactPrompt = {
+            label: 'Mở Rương Kho Báu Bí Cảnh',
+            sublabel: `Nhấn E để nhận Trang Bị ${RARITY_CONFIG[this.activeDungeon.config.guaranteedRarity].label} & Thẻ Kỹ Năng`,
+            kind: 'dungeon_chest',
+            id: this.activeDungeon.config.id,
+          };
+          return;
+        }
+      }
+
+      const dExit = Math.hypot(
+        this.player.x - this.activeDungeon.exitX,
+        this.player.y - this.activeDungeon.exitY
+      );
+      if (dExit < 96) {
+        this.interactPrompt = {
+          label: 'Cổng Rời Bí Cảnh',
+          sublabel: `Nhấn E để quay lại Địa Cầu (${this.activeDungeon.config.name})`,
+          kind: 'dungeon_exit',
+          id: this.activeDungeon.config.id,
+        };
+        return;
+      }
+
+      this.interactPrompt = null;
+      return;
+    }
+
     for (const npc of NPCS) {
       const nx = npc.tileX * TILE_SIZE + TILE_SIZE / 2;
       const ny = npc.tileY * TILE_SIZE + TILE_SIZE / 2;
-      if (Math.hypot(this.player.x - nx, this.player.y - ny) < 76) {
+      if (Math.hypot(this.player.x - nx, this.player.y - ny) < 82) {
         this.interactPrompt = {
           label: `Nói chuyện với ${npc.name}`,
           sublabel: npc.roleTitle,
@@ -3579,13 +3919,28 @@ export class GameEngine {
       }
     }
 
+    const caves = getActiveSystemConfig().dungeons.items;
+    for (const dg of caves) {
+      const px = (dg.portalTileX + 0.5) * TILE_SIZE;
+      const py = (dg.portalTileY + 0.5) * TILE_SIZE;
+      if (Math.hypot(this.player.x - px, this.player.y - py) < 104) {
+        this.interactPrompt = {
+          label: `Vào Bí Cảnh: ${dg.name}`,
+          sublabel: `Lv.${dg.recommendedLevel} · ${dg.rooms} phòng + Boss (Nhấn E)`,
+          kind: 'dungeon_portal',
+          id: dg.id,
+        };
+        return;
+      }
+    }
+
     for (const lm of EARTH_LANDMARKS) {
       const lx = lm.tileX * TILE_SIZE + TILE_SIZE / 2;
       const ly = lm.tileY * TILE_SIZE + TILE_SIZE / 2;
-      if (Math.hypot(this.player.x - lx, this.player.y - ly) < 76) {
+      if (Math.hypot(this.player.x - lx, this.player.y - ly) < 82) {
         this.interactPrompt = {
           label: `Trạm ${lm.name}`,
-          sublabel: 'Nhấn E để mở Bản Đồ Địa Cầu & Dịch Chuyển',
+          sublabel: 'Nhấn E để mở Bản Đồ Địa Cầu & Bí Cảnh',
           kind: 'landmark',
           id: lm.id,
         };
@@ -3600,6 +3955,12 @@ export class GameEngine {
     if (!this.interactPrompt) return;
     if (this.interactPrompt.kind === 'npc') {
       this.callbacks.onOpenNpc(this.interactPrompt.id);
+    } else if (this.interactPrompt.kind === 'dungeon_portal') {
+      this.enterDungeon(this.interactPrompt.id);
+    } else if (this.interactPrompt.kind === 'dungeon_chest') {
+      this.openDungeonChest();
+    } else if (this.interactPrompt.kind === 'dungeon_exit') {
+      this.leaveDungeon();
     } else {
       this.interactWithLandmark(this.interactPrompt.id);
     }
@@ -3647,17 +4008,6 @@ export class GameEngine {
     }
   }
 
-  private updateCamera(dt: number): void {
-    const { w, h } = this.getViewportSize();
-    const lookAheadX = this.pointerInside ? (this.mouseScreenX - w / 2) * 0.12 : 0;
-    const lookAheadY = this.pointerInside ? (this.mouseScreenY - h / 2) * 0.12 : 0;
-    const targetX = this.player.x - w / 2 + lookAheadX;
-    const targetY = this.player.y - h / 2 + lookAheadY;
-    const lerp = Math.min(1, dt * 8.5);
-    this.camX += (targetX - this.camX) * lerp;
-    this.camY += (targetY - this.camY) * lerp;
-  }
-
   // --- COLLISION ---
 
   private moveEntityWithCollision(
@@ -3675,6 +4025,9 @@ export class GameEngine {
   }
 
   private collidesWorld(x: number, y: number, radius: number): boolean {
+    if (this.activeDungeon) {
+      return collidesDungeonArena(this.activeDungeon, x, y, radius);
+    }
     const offsets = [
       [-radius, -radius],
       [radius, -radius],
@@ -3791,24 +4144,53 @@ export class GameEngine {
     const radarRadius = 36;
     const minimapEntities: MinimapEntity[] = [];
 
-    for (const npc of NPCS) {
-      const dx = npc.tileX - pTileX;
-      const dy = npc.tileY - pTileY;
-      if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
-        minimapEntities.push({ dx, dy, kind: 'npc' });
+    if (this.activeDungeon) {
+      // Inside Bí Cảnh: show Exit Portal, Boss Chest, and Enemies relative to player
+      const exDx = Math.floor(this.activeDungeon.exitX / TILE_SIZE) - pTileX;
+      const exDy = Math.floor(this.activeDungeon.exitY / TILE_SIZE) - pTileY;
+      if (Math.abs(exDx) <= radarRadius && Math.abs(exDy) <= radarRadius) {
+        minimapEntities.push({ dx: exDx, dy: exDy, kind: 'dungeon' });
       }
-    }
+      if (this.dungeonChestAvailable) {
+        const chDx = Math.floor(this.activeDungeon.chestX / TILE_SIZE) - pTileX;
+        const chDy = Math.floor(this.activeDungeon.chestY / TILE_SIZE) - pTileY;
+        if (Math.abs(chDx) <= radarRadius && Math.abs(chDy) <= radarRadius) {
+          minimapEntities.push({ dx: chDx, dy: chDy, kind: 'event' });
+        }
+      }
+    } else {
+      for (const npc of NPCS) {
+        const dx = npc.tileX - pTileX;
+        const dy = npc.tileY - pTileY;
+        if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
+          minimapEntities.push({ dx, dy, kind: 'npc' });
+        }
+      }
 
-    for (const lm of EARTH_LANDMARKS) {
-      const dx = lm.tileX - pTileX;
-      const dy = lm.tileY - pTileY;
-      if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
-        minimapEntities.push({
-          dx,
-          dy,
-          kind: 'landmark',
-          unlocked: this.discoveredLandmarks.has(lm.id),
-        });
+      for (const lm of EARTH_LANDMARKS) {
+        const dx = lm.tileX - pTileX;
+        const dy = lm.tileY - pTileY;
+        if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
+          minimapEntities.push({
+            dx,
+            dy,
+            kind: 'landmark',
+            unlocked: this.discoveredLandmarks.has(lm.id),
+          });
+        }
+      }
+
+      for (const dg of getActiveSystemConfig().dungeons.items) {
+        const dx = dg.portalTileX - pTileX;
+        const dy = dg.portalTileY - pTileY;
+        if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
+          minimapEntities.push({
+            dx,
+            dy,
+            kind: 'dungeon',
+            unlocked: this.clearedDungeons.has(dg.id),
+          });
+        }
       }
     }
 
@@ -3835,40 +4217,42 @@ export class GameEngine {
 
     // Active World Event (Air-Drop or Golden Convoy)
     let worldEvent: WorldEventHud | null = null;
-    if (this.activeAirDrop) {
-      const drop = this.activeAirDrop;
-      const dx = Math.floor(drop.x / TILE_SIZE) - pTileX;
-      const dy = Math.floor(drop.y / TILE_SIZE) - pTileY;
-      if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
-        minimapEntities.push({ dx, dy, kind: 'event' });
-      }
-      worldEvent = {
-        kind: 'airdrop',
-        label: drop.z > 4 ? 'Hòm Tiếp Tế đang rơi' : 'Chiếm Hòm Tiếp Tế',
-        distanceMeters: Math.round(Math.hypot(drop.x - this.player.x, drop.y - this.player.y) / TILE_SIZE),
-        progressPct: Math.round(drop.captureProgress * 100),
-        timeLeftSec: Math.max(0, Math.ceil(drop.timeLeft)),
-      };
-    } else if (this.activeConvoyEnemyId) {
-      const convoy = this.enemies.find((e) => e.id === this.activeConvoyEnemyId);
-      if (convoy) {
-        const dx = Math.floor(convoy.x / TILE_SIZE) - pTileX;
-        const dy = Math.floor(convoy.y / TILE_SIZE) - pTileY;
+    if (!this.activeDungeon) {
+      if (this.activeAirDrop) {
+        const drop = this.activeAirDrop;
+        const dx = Math.floor(drop.x / TILE_SIZE) - pTileX;
+        const dy = Math.floor(drop.y / TILE_SIZE) - pTileY;
         if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
           minimapEntities.push({ dx, dy, kind: 'event' });
         }
         worldEvent = {
-          kind: 'convoy',
-          label: 'Drone Kho Báu Hoàng Kim',
-          distanceMeters: Math.round(Math.hypot(convoy.x - this.player.x, convoy.y - this.player.y) / TILE_SIZE),
-          progressPct: Math.round((convoy.hp / Math.max(1, convoy.maxHp)) * 100),
-          timeLeftSec: 0,
+          kind: 'airdrop',
+          label: drop.z > 4 ? 'Hòm Tiếp Tế đang rơi' : 'Chiếm Hòm Tiếp Tế',
+          distanceMeters: Math.round(Math.hypot(drop.x - this.player.x, drop.y - this.player.y) / TILE_SIZE),
+          progressPct: Math.round(drop.captureProgress * 100),
+          timeLeftSec: Math.max(0, Math.ceil(drop.timeLeft)),
         };
+      } else if (this.activeConvoyEnemyId) {
+        const convoy = this.enemies.find((e) => e.id === this.activeConvoyEnemyId);
+        if (convoy) {
+          const dx = Math.floor(convoy.x / TILE_SIZE) - pTileX;
+          const dy = Math.floor(convoy.y / TILE_SIZE) - pTileY;
+          if (Math.abs(dx) <= radarRadius && Math.abs(dy) <= radarRadius) {
+            minimapEntities.push({ dx, dy, kind: 'event' });
+          }
+          worldEvent = {
+            kind: 'convoy',
+            label: 'Drone Kho Báu Hoàng Kim',
+            distanceMeters: Math.round(Math.hypot(convoy.x - this.player.x, convoy.y - this.player.y) / TILE_SIZE),
+            progressPct: Math.round((convoy.hp / Math.max(1, convoy.maxHp)) * 100),
+            timeLeftSec: 0,
+          };
+        }
       }
     }
 
     let lockedTargetName: string | null = null;
-    const lockedId = this.drone.lockedEnemyId ?? this.robotDog.lockedEnemyId;
+    const lockedId = this.lastLockedEnemyId ?? this.drone.lockedEnemyId ?? this.robotDog.lockedEnemyId;
     if (lockedId) {
       const found = this.enemies.find((e) => e.id === lockedId);
       if (found) {
@@ -3881,6 +4265,22 @@ export class GameEngine {
     );
     const activeSetCounts = computeActiveSetCounts(this.gear);
     const arenaRemaining = this.arenaActive ? this.enemies.filter((e) => e.isArena).length : 0;
+
+    const dungeonHud: ActiveDungeonHud | null = this.activeDungeon
+      ? {
+          id: this.activeDungeon.config.id,
+          name: this.activeDungeon.config.name,
+          theme: this.activeDungeon.config.theme,
+          recommendedLevel: this.activeDungeon.config.recommendedLevel,
+          currentRoom: Math.max(1, this.dungeonRoom),
+          totalRooms: this.activeDungeon.config.rooms,
+          enemiesRemaining: this.enemies.length,
+          roomCleared: this.enemies.length === 0 && !this.dungeonCleared,
+          bossSpawned: this.dungeonBossSpawned,
+          cleared: this.dungeonCleared,
+          chestAvailable: this.dungeonChestAvailable,
+        }
+      : null;
 
     this.callbacks.onHudUpdate({
       hp: Math.round(this.hp),
@@ -3934,10 +4334,24 @@ export class GameEngine {
         enemiesRemaining: arenaRemaining,
         nextWaveCountdown: Math.max(0, this.arenaNextWaveTimer),
       },
+      dungeon: dungeonHud,
+      clearedDungeons: Array.from(this.clearedDungeons),
+      tps: {
+        cameraYaw: this.cameraYaw,
+        pointerLocked: this.pointerLocked,
+        targetLocked: this.lastLockedEnemyId !== null,
+        hitMarkerAlpha: this.hitMarkerAlpha,
+        hitMarkerCrit: this.hitMarkerCrit,
+        recoilSpread: this.recoilSpread,
+      },
       biome: this.currentBiome,
-      landmarkName: this.arenaActive ? `Đấu Trường — Đợt ${this.arenaWave}` : this.currentLandmarkName,
+      landmarkName: this.activeDungeon
+        ? `Bí Cảnh · ${this.activeDungeon.config.name}`
+        : this.arenaActive
+        ? `Đấu Trường — Đợt ${this.arenaWave}`
+        : this.currentLandmarkName,
       zoneLevel: this.currentZoneLevel,
-      distanceFromBase: Math.round(Math.hypot(pTileX, pTileY)),
+      distanceFromBase: this.activeDungeon ? 0 : Math.round(Math.hypot(pTileX, pTileY)),
       worldRadiusTiles: WORLD_RADIUS_TILES,
       playerTileX: pTileX,
       playerTileY: pTileY,
@@ -3967,242 +4381,39 @@ export class GameEngine {
     });
   }
 
-  // --- 2.5D RENDERER ---
+  // --- THREE.JS 3D TPS RENDERER ---
 
   private render(): void {
-    const ctx = this.ctx;
-    const { w, h } = this.getViewportSize();
-
-    ctx.fillStyle = '#0f1419';
-    ctx.fillRect(0, 0, w, h);
-
-    let shakeX = 0;
-    let shakeY = 0;
-    if (this.shakeTimer > 0) {
-      shakeX = (Math.random() - 0.5) * this.shakeIntensity * 2;
-      shakeY = (Math.random() - 0.5) * this.shakeIntensity * 2;
-    }
-
-    const viewCamX = Math.round(this.camX + shakeX);
-    const viewCamY = Math.round(this.camY + shakeY);
-
-    ctx.save();
-    ctx.translate(-viewCamX, -viewCamY);
-
-    const minC = Math.floor(viewCamX / TILE_SIZE) - 1;
-    const maxC = Math.floor((viewCamX + w) / TILE_SIZE) + 1;
-    const minR = Math.floor(viewCamY / TILE_SIZE) - 1;
-    const maxR = Math.floor((viewCamY + h) / TILE_SIZE) + 2;
-
-    // 1. Ground Tiles (with N/S/E/W neighbor bitmask: 1=N, 2=S, 4=E, 8=W)
-    const extrudedTiles: { tile: TileType; c: number; r: number; px: number; py: number; mask: number }[] = [];
-    for (let r = minR; r <= maxR; r++) {
-      for (let c = minC; c <= maxC; c++) {
-        const tile = this.world.getTile(c, r);
-        const px = c * TILE_SIZE;
-        const py = r * TILE_SIZE;
-        if (
-          tile === TileType.JUNGLE_CLIFF ||
-          tile === TileType.DESERT_MESA ||
-          tile === TileType.ICE_CLIFF ||
-          tile === TileType.BASALT_CLIFF ||
-          tile === TileType.STEEL_WALL ||
-          tile === TileType.SANDBAG ||
-          tile === TileType.CRATE
-        ) {
-          const underlay =
-            tile === TileType.DESERT_MESA
-              ? TileType.SAND
-              : tile === TileType.ICE_CLIFF
-              ? TileType.SNOW
-              : tile === TileType.BASALT_CLIFF
-              ? TileType.VOLCANIC
-              : tile === TileType.STEEL_WALL || tile === TileType.CRATE
-              ? TileType.STEEL_FLOOR
-              : tile === TileType.SANDBAG
-              ? TileType.CAMP_FLOOR
-              : TileType.GRASS;
-          drawGroundTile(ctx, underlay, c, r, px, py, this.elapsedTime, 15);
-          let mask = 0;
-          if (this.world.getTile(c, r - 1) === tile) mask |= 1;
-          if (this.world.getTile(c, r + 1) === tile) mask |= 2;
-          if (this.world.getTile(c + 1, r) === tile) mask |= 4;
-          if (this.world.getTile(c - 1, r) === tile) mask |= 8;
-          extrudedTiles.push({ tile, c, r, px, py, mask });
-        } else {
-          let mask = 15;
-          if (tile === TileType.WATER) {
-            const isWet = (t: TileType) => t === TileType.WATER || t === TileType.BRIDGE;
-            mask =
-              (isWet(this.world.getTile(c, r - 1)) ? 1 : 0) |
-              (isWet(this.world.getTile(c, r + 1)) ? 2 : 0) |
-              (isWet(this.world.getTile(c + 1, r)) ? 4 : 0) |
-              (isWet(this.world.getTile(c - 1, r)) ? 8 : 0);
-          } else if (tile === TileType.DIRT_ROAD || tile === TileType.DESERT_ROAD) {
-            const isPath = (t: TileType) =>
-              t === tile || t === TileType.BRIDGE || t === TileType.CAMP_FLOOR || t === TileType.HAZARD_FLOOR;
-            mask =
-              (isPath(this.world.getTile(c, r - 1)) ? 1 : 0) |
-              (isPath(this.world.getTile(c, r + 1)) ? 2 : 0) |
-              (isPath(this.world.getTile(c + 1, r)) ? 4 : 0) |
-              (isPath(this.world.getTile(c - 1, r)) ? 8 : 0);
-          }
-          drawGroundTile(ctx, tile, c, r, px, py, this.elapsedTime, mask);
-        }
-      }
-    }
-
-    // 2. Arena Boundary, Telegraphs & Click-to-Move ground marker
-    if (this.arenaActive) {
-      drawArenaBoundary(ctx, this.arenaCenterX, this.arenaCenterY, this.arenaRadius, this.elapsedTime);
-    }
-    for (const t of this.telegraphs) {
-      if (t.elapsed >= 0) drawTelegraph(ctx, t);
-    }
-    if (this.moveTarget) {
-      drawMoveTargetMarker(ctx, this.moveTarget.x, this.moveTarget.y, this.moveTarget.pulse, this.elapsedTime);
-    }
-
-    // 3. Y-Sorted 2.5D Renderables
-    type DrawItem = { sortY: number; draw: () => void };
-    const drawList: DrawItem[] = [];
-
-    for (const wt of extrudedTiles) {
-      drawList.push({
-        sortY: wt.py + TILE_SIZE,
-        draw: () => drawExtrudedWallTile(ctx, wt.tile, wt.c, wt.r, wt.px, wt.py, this.elapsedTime, wt.mask),
-      });
-    }
-
-    const visibleProps: WorldProp[] = this.world.getPropsInBounds(
-      viewCamX - 96,
-      viewCamY - 96,
-      viewCamX + w + 96,
-      viewCamY + h + 96
-    );
-    for (const prop of visibleProps) {
-      drawList.push({
-        sortY: prop.y,
-        draw: () => drawProp25D(ctx, prop, this.elapsedTime),
-      });
-    }
-
-    for (const lm of EARTH_LANDMARKS) {
-      const lx = lm.tileX * TILE_SIZE + TILE_SIZE / 2;
-      const ly = lm.tileY * TILE_SIZE + TILE_SIZE / 2;
-      if (lx < viewCamX - 120 || lx > viewCamX + w + 120 || ly < viewCamY - 120 || ly > viewCamY + h + 120) continue;
-      const unlocked = this.discoveredLandmarks.has(lm.id);
-      drawList.push({
-        sortY: ly,
-        draw: () => drawLandmark25D(ctx, lm, unlocked, this.elapsedTime),
-      });
-    }
-
-    for (const npc of NPCS) {
-      const nx = npc.tileX * TILE_SIZE + TILE_SIZE / 2;
-      const ny = npc.tileY * TILE_SIZE + TILE_SIZE / 2;
-      if (nx < viewCamX - 80 || nx > viewCamX + w + 80 || ny < viewCamY - 80 || ny > viewCamY + h + 80) continue;
-      drawList.push({
-        sortY: ny,
-        draw: () => drawNpc25D(ctx, npc, this.elapsedTime),
-      });
-    }
-
-    if (this.activeAirDrop) {
-      const drop = this.activeAirDrop;
-      drawList.push({
-        sortY: drop.y,
-        draw: () => drawAirDrop25D(ctx, drop, this.elapsedTime),
-      });
-    }
-
-    for (const pk of this.pickups) {
-      if (pk.x < viewCamX - 60 || pk.x > viewCamX + w + 60 || pk.y < viewCamY - 60 || pk.y > viewCamY + h + 60) continue;
-      drawList.push({
-        sortY: pk.y,
-        draw: () => drawPickup25D(ctx, pk, this.elapsedTime),
-      });
-    }
-
-    for (const e of this.enemies) {
-      if (e.x < viewCamX - 120 || e.x > viewCamX + w + 120 || e.y < viewCamY - 120 || e.y > viewCamY + h + 120) continue;
-      drawList.push({
-        sortY: e.y,
-        draw: () => drawEnemy25D(ctx, e, this.elapsedTime),
-      });
-    }
-
-    drawList.push({
-      sortY: this.robotDog.y,
-      draw: () => drawRobotDog25D(ctx, this.robotDog, this.elapsedTime),
+    const lockedId = this.lastLockedEnemyId ?? this.drone.lockedEnemyId ?? this.robotDog.lockedEnemyId;
+    this.renderer3d.render({
+      elapsedTime: this.elapsedTime,
+      dt: this.lastDt,
+      biome: this.currentBiome,
+      cameraYaw: this.cameraYaw,
+      cameraPitch: this.cameraPitch,
+      shakeIntensity: this.shakeIntensity,
+      shakeTimer: this.shakeTimer,
+      recoilPitch: this.recoilPitch,
+      player: this.player,
+      drone: this.drone,
+      robotDog: this.robotDog,
+      enemies: this.enemies,
+      projectiles: this.projectiles,
+      grenades: this.liveGrenades,
+      telegraphs: this.telegraphs,
+      pickups: this.pickups,
+      particles: this.particles,
+      damageTexts: this.damageTexts,
+      lightningArcs: this.lightningArcs,
+      activeAirDrop: this.activeAirDrop,
+      arenaActive: this.arenaActive,
+      arenaCenterX: this.arenaCenterX,
+      arenaCenterY: this.arenaCenterY,
+      arenaRadius: this.arenaRadius,
+      dungeons: getActiveSystemConfig().dungeons.items,
+      activeDungeon: this.activeDungeon,
+      dungeonChestAvailable: this.dungeonChestAvailable,
+      lockedEnemyId: lockedId,
     });
-
-    drawList.push({
-      sortY: this.player.y,
-      draw: () => drawCommando25D(ctx, this.player, this.elapsedTime),
-    });
-
-    drawList.push({
-      sortY: this.drone.y + 40,
-      draw: () => drawCompanionDrone25D(ctx, this.drone, this.elapsedTime),
-    });
-
-    drawList.sort((a, b) => a.sortY - b.sortY);
-    for (const item of drawList) item.draw();
-
-    // 4. Target lock reticles
-    const lockedId = this.drone.lockedEnemyId ?? this.robotDog.lockedEnemyId;
-    if (lockedId) {
-      const target = this.enemies.find((e) => e.id === lockedId);
-      if (target) {
-        drawTargetLockReticle(ctx, target.x, target.y - target.z - 12, target.radius, this.elapsedTime);
-      }
-    }
-
-    // 5. Projectiles, Grenades, Lightning Arcs, Particles & Floating Combat Texts
-    for (const b of this.projectiles) drawProjectile25D(ctx, b);
-    for (const g of this.liveGrenades) drawGrenade25D(ctx, g);
-    drawLightningArcs(ctx, this.lightningArcs);
-    drawParticles(ctx, this.particles);
-    drawDamageTexts(ctx, this.damageTexts);
-
-    ctx.restore();
-
-    // 6. Screen-Space Off-Screen World Event Pointer
-    if (this.activeAirDrop) {
-      const distM = Math.round(
-        Math.hypot(this.activeAirDrop.x - this.player.x, this.activeAirDrop.y - this.player.y) / TILE_SIZE
-      );
-      drawOffscreenEventPointer(
-        ctx,
-        w,
-        h,
-        this.activeAirDrop.x - viewCamX,
-        this.activeAirDrop.y - viewCamY,
-        'HÒM TIẾP TẾ',
-        distM,
-        '#fbbf24'
-      );
-    } else if (this.activeConvoyEnemyId) {
-      const convoy = this.enemies.find((e) => e.id === this.activeConvoyEnemyId);
-      if (convoy) {
-        const distM = Math.round(Math.hypot(convoy.x - this.player.x, convoy.y - this.player.y) / TILE_SIZE);
-        drawOffscreenEventPointer(
-          ctx,
-          w,
-          h,
-          convoy.x - viewCamX,
-          convoy.y - viewCamY,
-          'KHO BÁU',
-          distM,
-          '#f59e0b'
-        );
-      }
-    }
-
-    // 7. Screen-Space Crosshair (desktop mouse only)
-    if (this.pointerInside && !this.isTouchInput && !this.paused) {
-      drawCrosshair(ctx, this.mouseScreenX, this.mouseScreenY, this.playerAttackingTimer > 0);
-    }
   }
 }

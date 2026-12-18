@@ -208,6 +208,7 @@ export interface SavedGameState {
   bestArenaWave?: number;
   pendingPerkDrafts?: number;
   difficulty?: number; // 0..100 admin difficulty
+  clearedDungeons?: string[];
 }
 
 export interface ActiveBossHud {
@@ -237,10 +238,24 @@ export interface ArenaHudState {
   nextWaveCountdown: number;
 }
 
+export interface ActiveDungeonHud {
+  id: string;
+  name: string;
+  theme: 'stone_cave' | 'crystal_cavern' | 'crimson_bunker' | 'frost_sanctum' | 'magma_core';
+  recommendedLevel: number;
+  currentRoom: number;
+  totalRooms: number;
+  enemiesRemaining: number;
+  roomCleared: boolean;
+  bossSpawned: boolean;
+  cleared: boolean;
+  chestAvailable: boolean;
+}
+
 export interface MinimapEntity {
   dx: number; // relative offset from player in tiles (-radarRadius..radarRadius)
   dy: number;
-  kind: 'npc' | 'enemy' | 'elite' | 'boss' | 'landmark' | 'loot' | 'event';
+  kind: 'npc' | 'enemy' | 'elite' | 'boss' | 'landmark' | 'loot' | 'event' | 'dungeon';
   unlocked?: boolean;
 }
 
@@ -302,11 +317,12 @@ export interface HudSnapshot {
   interactPrompt: {
     label: string;
     sublabel: string;
-    kind: 'npc' | 'landmark';
+    kind: 'npc' | 'landmark' | 'dungeon_portal' | 'dungeon_exit' | 'dungeon_chest';
     id: string;
   } | null;
   discoveredLandmarks: string[];
   defeatedRimBosses: string[];
+  clearedDungeons: string[];
   totalKills: number;
   totalLootCollected: number;
   maxDistanceTiles: number;
@@ -326,4 +342,13 @@ export interface HudSnapshot {
   autoFireEnabled: boolean;
   combatPower: number;
   difficulty: number; // 0..100
+  dungeon: ActiveDungeonHud | null;
+  tps: {
+    cameraYaw: number;
+    pointerLocked: boolean;
+    targetLocked: boolean;
+    hitMarkerAlpha: number;
+    hitMarkerCrit: boolean;
+    recoilSpread: number;
+  };
 }

@@ -2,10 +2,12 @@ import {
   AuditLogEntry,
   cloneDefaultSystemConfig,
   sanitizeSystemConfig,
+  StoredModelAssetSummary,
   summarizeConfigDiff,
   SystemConfig,
   SystemConfigEnvelope,
 } from '../shared/systemConfig';
+import { randomHex } from './crypto';
 import { D1Database } from './types';
 
 let schemaInitialized = false;
@@ -42,6 +44,25 @@ const SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_config_audit_created ON config_audit_log (id DESC)`,
+  `CREATE TABLE IF NOT EXISTS model_assets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'local',
+    mime_type TEXT NOT NULL DEFAULT 'model/gltf-binary',
+    byte_size INTEGER NOT NULL,
+    chunk_count INTEGER NOT NULL,
+    tripo_task_id TEXT,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT 'admin'
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_model_assets_created ON model_assets (created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS model_asset_chunks (
+    asset_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (asset_id, chunk_index),
+    FOREIGN KEY (asset_id) REFERENCES model_assets(id) ON DELETE CASCADE
+  )`,
 ];
 
 export async function ensureSchema(db: D1Database): Promise<void> {
@@ -302,4 +323,145 @@ export async function deleteAdminSession(db: D1Database, tokenHash: string): Pro
 export async function clearAllAdminSessions(db: D1Database): Promise<void> {
   await ensureSchema(db);
   await db.prepare('DELETE FROM admin_sessions').run();
+}
+
+const MODEL_CHUNK_BYTES = 512 * 1024; // 512 KB per row (safe under D1 1 MB row cap)
+
+interface ModelAssetRow {
+  id: string;
+  name: string;
+  source: string;
+  mime_type: string;
+  byte_size: number;
+  chunk_count: number;
+  tripo_task_id: string | null;
+  created_at: string;
+  created_by: string;
+}
+
+export async function saveModelAsset(
+  db: D1Database,
+  input: {
+    name: string;
+    source: 'local' | 'tripo';
+    bytes: Uint8Array;
+    tripoTaskId?: string | null;
+    actor: string;
+  }
+): Promise<StoredModelAssetSummary> {
+  await ensureSchema(db);
+  const id = `m3d_${randomHex(10)}`;
+  const cleanName = input.name.trim().slice(0, 80) || `${id}.glb`;
+  const byteSize = input.bytes.byteLength;
+  const chunkCount = Math.max(1, Math.ceil(byteSize / MODEL_CHUNK_BYTES));
+  const now = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO model_assets (id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by)
+       VALUES (?, ?, ?, 'model/gltf-binary', ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      id,
+      cleanName,
+      input.source,
+      byteSize,
+      chunkCount,
+      input.tripoTaskId ?? null,
+      now,
+      input.actor
+    )
+    .run();
+
+  for (let i = 0; i < chunkCount; i++) {
+    const start = i * MODEL_CHUNK_BYTES;
+    const end = Math.min(byteSize, start + MODEL_CHUNK_BYTES);
+    const slice = input.bytes.slice(start, end);
+    await db
+      .prepare('INSERT INTO model_asset_chunks (asset_id, chunk_index, data) VALUES (?, ?, ?)')
+      .bind(id, i, slice)
+      .run();
+  }
+
+  return {
+    id,
+    name: cleanName,
+    url: `/api/assets/${id}`,
+    source: input.source,
+    byteSize,
+    tripoTaskId: input.tripoTaskId ?? null,
+    createdAt: now,
+    createdBy: input.actor,
+  };
+}
+
+export async function listModelAssets(db: D1Database): Promise<StoredModelAssetSummary[]> {
+  await ensureSchema(db);
+  const res = await db
+    .prepare(
+      'SELECT id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by FROM model_assets ORDER BY created_at DESC LIMIT 120'
+    )
+    .all<ModelAssetRow>();
+
+  return (res.results ?? []).map((row) => ({
+    id: row.id,
+    name: row.name,
+    url: `/api/assets/${row.id}`,
+    source: row.source === 'tripo' ? 'tripo' : 'local',
+    byteSize: Number(row.byte_size) || 0,
+    tripoTaskId: row.tripo_task_id ?? null,
+    createdAt: row.created_at,
+    createdBy: row.created_by,
+  }));
+}
+
+function toUint8ArrayChunk(val: unknown): Uint8Array {
+  if (val instanceof Uint8Array) return val;
+  if (val instanceof ArrayBuffer) return new Uint8Array(val);
+  if (Array.isArray(val)) return new Uint8Array(val as number[]);
+  if (val && typeof val === 'object' && 'buffer' in val) {
+    const view = val as ArrayBufferView;
+    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  }
+  return new Uint8Array(0);
+}
+
+export async function getModelAssetBinary(
+  db: D1Database,
+  id: string
+): Promise<{ bytes: Uint8Array; mimeType: string; name: string } | null> {
+  await ensureSchema(db);
+  const meta = await db
+    .prepare('SELECT id, name, mime_type, byte_size FROM model_assets WHERE id = ?')
+    .bind(id)
+    .first<Pick<ModelAssetRow, 'id' | 'name' | 'mime_type' | 'byte_size'>>();
+
+  if (!meta) return null;
+
+  const chunksRes = await db
+    .prepare('SELECT chunk_index, data FROM model_asset_chunks WHERE asset_id = ? ORDER BY chunk_index ASC')
+    .bind(id)
+    .all<{ chunk_index: number; data: unknown }>();
+
+  const chunks = (chunksRes.results ?? []).map((r) => toUint8ArrayChunk(r.data));
+  const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+  const merged = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return {
+    bytes: merged,
+    mimeType: meta.mime_type || 'model/gltf-binary',
+    name: meta.name,
+  };
+}
+
+export async function deleteModelAsset(db: D1Database, id: string): Promise<boolean> {
+  await ensureSchema(db);
+  await db.prepare('DELETE FROM model_asset_chunks WHERE asset_id = ?').bind(id).run();
+  const res = await db.prepare('DELETE FROM model_assets WHERE id = ?').bind(id).run();
+  return (res.meta?.changes ?? 0) > 0;
 }

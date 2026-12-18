@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Crosshair,
+  DoorOpen,
   Flame,
   Heart,
   Map as MapIcon,
+  Mountain,
   Pause,
   Shield,
   Sparkles,
@@ -15,7 +18,11 @@ import {
 } from 'lucide-react';
 import { BIOME_LABELS, getDifficultyTier, WEAPON_ORDER, WEAPONS } from '../game/data';
 import { HudSnapshot, ToastMessage, WeaponId } from '../game/types';
-import { computeLogicalViewport, LANDSCAPE_STAGE_RESIZE_EVENT } from '../game/viewport';
+import {
+  clientToLocal,
+  computeLogicalViewport,
+  LANDSCAPE_STAGE_RESIZE_EVENT,
+} from '../game/viewport';
 import { EarthWorld, TileType } from '../game/worldMap';
 import { MobileJoystick } from './MobileJoystick';
 
@@ -31,6 +38,7 @@ interface CombatHudProps {
   onOpenPerkDraft: () => void;
   onTriggerOverdrive: () => void;
   onLeaveArena: () => void;
+  onLeaveDungeon: () => void;
   onSelectWeapon: (id: WeaponId) => void;
   onUseMedkit: () => void;
   onThrowGrenade: () => void;
@@ -38,6 +46,8 @@ interface CombatHudProps {
   onDodgeRoll: () => void;
   onInteract: () => void;
   onJoystickMove: (dx: number, dy: number) => void;
+  onCameraLook: (deltaYaw: number, deltaPitch: number) => void;
+  onManualFireChange: (down: boolean) => void;
 }
 
 function tileRadarColor(tile: TileType): string {
@@ -79,7 +89,8 @@ function useViewportLayout() {
   const [layout, setLayout] = useState(() => {
     const vp = computeLogicalViewport();
     return {
-      isTouchOrCompact: vp.isCoarsePointer || vp.forcedLandscape || vp.width < 960 || vp.height <= 540,
+      isTouchOrCompact:
+        vp.isCoarsePointer || vp.forcedLandscape || vp.width < 960 || vp.height <= 540,
       isNarrowPortrait: !vp.forcedLandscape && vp.width < 520,
     };
   });
@@ -88,7 +99,8 @@ function useViewportLayout() {
     const update = () => {
       const vp = computeLogicalViewport();
       setLayout({
-        isTouchOrCompact: vp.isCoarsePointer || vp.forcedLandscape || vp.width < 960 || vp.height <= 540,
+        isTouchOrCompact:
+          vp.isCoarsePointer || vp.forcedLandscape || vp.width < 960 || vp.height <= 540,
         isNarrowPortrait: !vp.forcedLandscape && vp.width < 520,
       });
     };
@@ -117,6 +129,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   onOpenPerkDraft,
   onTriggerOverdrive,
   onLeaveArena,
+  onLeaveDungeon,
   onSelectWeapon,
   onUseMedkit,
   onThrowGrenade,
@@ -124,8 +137,13 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   onDodgeRoll,
   onInteract,
   onJoystickMove,
+  onCameraLook,
+  onManualFireChange,
 }) => {
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
+  const lookPointerIdRef = useRef<number | null>(null);
+  const lookLastPosRef = useRef<{ x: number; y: number } | null>(null);
+  const [firingHeld, setFiringHeld] = useState(false);
   const { isTouchOrCompact, isNarrowPortrait } = useViewportLayout();
 
   const radarSize = isNarrowPortrait ? 64 : isTouchOrCompact ? 76 : 112;
@@ -137,30 +155,69 @@ export const CombatHud: React.FC<CombatHudProps> = ({
     if (!ctx) return;
 
     const size = 128;
-    const radiusTiles = 36;
+    const radiusTiles = hud.dungeon ? 28 : 36;
     const stepTiles = 2;
     const cells = (radiusTiles * 2) / stepTiles;
     const cellPx = size / cells;
 
-    ctx.fillStyle = '#0c1218';
-    ctx.fillRect(0, 0, size, size);
+    if (hud.dungeon) {
+      // Dark tactical cavern radar inside Bí Cảnh
+      ctx.fillStyle = '#111620';
+      ctx.fillRect(0, 0, size, size);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+      ctx.lineWidth = 1;
+      for (let g = 16; g < size; g += 16) {
+        ctx.beginPath();
+        ctx.moveTo(g, 0);
+        ctx.lineTo(g, size);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, g);
+        ctx.lineTo(size, g);
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = '#0c1218';
+      ctx.fillRect(0, 0, size, size);
 
-    for (let gy = 0; gy < cells; gy++) {
-      for (let gx = 0; gx < cells; gx++) {
-        const tc = hud.playerTileX - radiusTiles + gx * stepTiles;
-        const tr = hud.playerTileY - radiusTiles + gy * stepTiles;
-        const tile = world.getTile(tc, tr);
-        ctx.fillStyle = tileRadarColor(tile);
-        ctx.fillRect(gx * cellPx, gy * cellPx, cellPx + 0.5, cellPx + 0.5);
+      for (let gy = 0; gy < cells; gy++) {
+        for (let gx = 0; gx < cells; gx++) {
+          const tc = hud.playerTileX - radiusTiles + gx * stepTiles;
+          const tr = hud.playerTileY - radiusTiles + gy * stepTiles;
+          const tile = world.getTile(tc, tr);
+          ctx.fillStyle = tileRadarColor(tile);
+          ctx.fillRect(gx * cellPx, gy * cellPx, cellPx + 0.5, cellPx + 0.5);
+        }
       }
     }
 
     const toPx = (delta: number) => size / 2 + (delta / radiusTiles) * (size / 2);
 
+    // Draw TPS camera FOV cone centered on player
+    const lookAngle = hud.tps.cameraYaw - Math.PI / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(size / 2, size / 2);
+    ctx.arc(size / 2, size / 2, 26, lookAngle - 0.42, lookAngle + 0.42);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.22)';
+    ctx.fill();
+    ctx.restore();
+
     for (const ent of hud.minimapEntities) {
       const ex = toPx(ent.dx);
       const ey = toPx(ent.dy);
-      if (ent.kind === 'npc') {
+      if (ex < -6 || ex > size + 6 || ey < -6 || ey > size + 6) continue;
+      if (ent.kind === 'dungeon') {
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = '#0F1419';
+        ctx.fillRect(-4.5, -4.5, 9, 9);
+        ctx.fillStyle = ent.unlocked ? '#34D399' : '#C084FC';
+        ctx.fillRect(-3, -3, 6, 6);
+        ctx.restore();
+      } else if (ent.kind === 'npc') {
         ctx.fillStyle = '#10B981';
         ctx.fillRect(ex - 2.5, ey - 2.5, 5, 5);
       } else if (ent.kind === 'landmark') {
@@ -190,7 +247,14 @@ export const CombatHud: React.FC<CombatHudProps> = ({
     ctx.fillRect(size / 2 - 3, size / 2 - 3, 6, 6);
     ctx.fillStyle = '#DC2626';
     ctx.fillRect(size / 2 - 1.5, size / 2 - 1.5, 3, 3);
-  }, [world, hud.playerTileX, hud.playerTileY, hud.minimapEntities]);
+  }, [
+    world,
+    hud.playerTileX,
+    hud.playerTileY,
+    hud.minimapEntities,
+    hud.dungeon,
+    hud.tps.cameraYaw,
+  ]);
 
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const shieldPct =
@@ -209,11 +273,45 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   const biomeMeta = BIOME_LABELS[hud.biome];
   const diffTier = getDifficultyTier(hud.difficulty);
 
+  // TPS Crosshair metrics
+  const reticleSpread = Math.round(7 + Math.min(18, hud.tps.recoilSpread * 16));
+  const reticleColor = hud.tps.targetLocked ? '#F87171' : 'rgba(248, 250, 252, 0.9)';
+  const hitAlpha = Math.max(0, Math.min(1, hud.tps.hitMarkerAlpha));
+  const hitColor = hud.tps.hitMarkerCrit ? '#FDE047' : '#FFFFFF';
+
   const centerAlerts = (
-    <div className="flex w-full max-w-[340px] flex-col items-center gap-1">
-      {hud.arena.active && (
-        <div className="pointer-events-auto flex w-full items-center justify-between gap-2 border border-amber-500/75 bg-[#0F1419]/90 px-2.5 py-1 shadow-lg backdrop-blur-xs">
-          <div className="flex items-center gap-1.5 min-w-0 text-[11px]">
+    <div className="flex w-full max-w-[360px] flex-col items-center gap-1">
+      {hud.dungeon && (
+        <div className="pointer-events-auto flex w-full items-center justify-between gap-2 border border-purple-500/80 bg-[#0F1419]/92 px-2.5 py-1.5 shadow-lg">
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+            <Mountain className="h-3.5 w-3.5 shrink-0 text-purple-400" />
+            <span className="truncate font-display font-extrabold tracking-wide text-purple-300 uppercase">
+              {hud.dungeon.name}
+            </span>
+            <span className="shrink-0 font-mono text-[10px] text-slate-300 tabular-nums">
+              {hud.dungeon.cleared && !hud.dungeon.chestAvailable
+                ? 'Đã chinh phục'
+                : hud.dungeon.chestAvailable
+                ? 'Mở Rương Kho Báu!'
+                : hud.dungeon.bossSpawned
+                ? 'ĐẤU BOSS BÍ CẢNH!'
+                : `Phòng ${hud.dungeon.currentRoom}/${hud.dungeon.totalRooms} · Còn ${hud.dungeon.enemiesRemaining}`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onLeaveDungeon}
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap border border-red-500/65 bg-red-950/75 px-1.5 py-0.5 text-[10px] font-bold text-red-200 hover:bg-red-900 cursor-pointer"
+          >
+            <DoorOpen className="h-3 w-3" />
+            Rời Hang
+          </button>
+        </div>
+      )}
+
+      {hud.arena.active && !hud.dungeon && (
+        <div className="pointer-events-auto flex w-full items-center justify-between gap-2 border border-amber-500/75 bg-[#0F1419]/92 px-2.5 py-1 shadow-lg">
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
             <Swords className="h-3.5 w-3.5 shrink-0 text-amber-400" />
             <span className="truncate font-display font-extrabold text-amber-300 uppercase">
               Đợt {hud.arena.wave}
@@ -234,12 +332,10 @@ export const CombatHud: React.FC<CombatHudProps> = ({
         </div>
       )}
 
-      {hud.worldEvent && !hud.arena.active && (
-        <div className="w-full border border-amber-500/70 bg-[#0F1419]/88 px-2.5 py-1 shadow-lg backdrop-blur-xs">
+      {hud.worldEvent && !hud.arena.active && !hud.dungeon && (
+        <div className="w-full border border-amber-500/70 bg-[#0F1419]/90 px-2.5 py-1 shadow-lg">
           <div className="flex items-center justify-between gap-2 text-[10px]">
-            <span className="truncate font-bold text-amber-300">
-              {hud.worldEvent.label}
-            </span>
+            <span className="truncate font-bold text-amber-300">{hud.worldEvent.label}</span>
             <span className="shrink-0 font-mono text-slate-300 tabular-nums">
               {hud.worldEvent.distanceMeters}m
               {hud.worldEvent.kind === 'airdrop'
@@ -262,7 +358,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
         <button
           type="button"
           onClick={onOpenPerkDraft}
-          className="pointer-events-auto flex items-center gap-1.5 border border-amber-400 bg-amber-500/20 px-3 py-1 text-[11px] font-extrabold text-amber-200 shadow-lg hover:bg-amber-500/35 active:scale-95 cursor-pointer"
+          className="pointer-events-auto flex items-center gap-1.5 border border-amber-400 bg-amber-500/25 px-3 py-1 text-[11px] font-extrabold text-amber-200 shadow-lg hover:bg-amber-500/35 active:scale-95 cursor-pointer"
         >
           <Sparkles className="h-3.5 w-3.5 text-amber-300" />
           <span>Chọn Thẻ Kỹ Năng (+{hud.pendingPerkDrafts})</span>
@@ -270,7 +366,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
       )}
 
       {hud.activeBoss && (
-        <div className="w-full border border-red-600/80 bg-[#0F1419]/88 px-2.5 py-1.5 shadow-xl">
+        <div className="w-full border border-red-600/80 bg-[#0F1419]/92 px-2.5 py-1.5 shadow-xl">
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <span className="truncate font-display text-sm font-extrabold tracking-wide text-red-400 uppercase">
               {hud.activeBoss.name}
@@ -283,7 +379,10 @@ export const CombatHud: React.FC<CombatHudProps> = ({
             <div
               className="h-full bg-gradient-to-r from-red-700 via-red-500 to-amber-400 transition-all duration-150"
               style={{
-                width: `${Math.max(0, Math.min(100, (hud.activeBoss.hp / Math.max(1, hud.activeBoss.maxHp)) * 100))}%`,
+                width: `${Math.max(
+                  0,
+                  Math.min(100, (hud.activeBoss.hp / Math.max(1, hud.activeBoss.maxHp)) * 100)
+                )}%`,
               }}
             />
           </div>
@@ -295,14 +394,14 @@ export const CombatHud: React.FC<CombatHudProps> = ({
           {toasts.slice(-2).map((t) => (
             <div
               key={t.id}
-              className={`border px-2.5 py-1 text-center text-[11px] font-semibold shadow-md backdrop-blur-xs ${
+              className={`border px-2.5 py-1 text-center text-[11px] font-semibold shadow-md ${
                 t.tone === 'reward'
-                  ? 'border-amber-500/50 bg-[#1A232D]/90 text-amber-200'
+                  ? 'border-amber-500/60 bg-[#1A232D]/94 text-amber-200'
                   : t.tone === 'warning'
-                  ? 'border-red-500/60 bg-red-950/90 text-red-200'
+                  ? 'border-red-500/65 bg-red-950/94 text-red-200'
                   : t.tone === 'quest'
-                  ? 'border-emerald-500/60 bg-emerald-950/90 text-emerald-200'
-                  : 'border-slate-700 bg-[#0F1419]/88 text-slate-200'
+                  ? 'border-emerald-500/65 bg-emerald-950/94 text-emerald-200'
+                  : 'border-slate-700 bg-[#0F1419]/92 text-slate-200'
               }`}
             >
               {t.text}
@@ -315,12 +414,107 @@ export const CombatHud: React.FC<CombatHudProps> = ({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between safe-hud select-none">
+      {/* MOBILE / TOUCH RIGHT-SIDE TPS CAMERA LOOK ZONE (sits behind HUD buttons) */}
+      {isTouchOrCompact && (
+        <div
+          className="pointer-events-auto absolute inset-y-12 right-0 left-[36%] z-0 touch-none"
+          aria-label="Vuốt để xoay góc nhìn 3D"
+          onPointerDown={(e) => {
+            if (lookPointerIdRef.current !== null) return;
+            lookPointerIdRef.current = e.pointerId;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            lookLastPosRef.current = clientToLocal(e.currentTarget, e.clientX, e.clientY);
+          }}
+          onPointerMove={(e) => {
+            if (lookPointerIdRef.current !== e.pointerId || !lookLastPosRef.current) return;
+            const pos = clientToLocal(e.currentTarget, e.clientX, e.clientY);
+            const dx = pos.x - lookLastPosRef.current.x;
+            const dy = pos.y - lookLastPosRef.current.y;
+            lookLastPosRef.current = pos;
+            if (dx !== 0 || dy !== 0) {
+              onCameraLook(dx * 0.0068, dy * 0.0046);
+            }
+          }}
+          onPointerUp={(e) => {
+            if (lookPointerIdRef.current === e.pointerId) {
+              lookPointerIdRef.current = null;
+              lookLastPosRef.current = null;
+            }
+          }}
+          onPointerCancel={(e) => {
+            if (lookPointerIdRef.current === e.pointerId) {
+              lookPointerIdRef.current = null;
+              lookLastPosRef.current = null;
+            }
+          }}
+        />
+      )}
+
+      {/* CENTER TPS CROSSHAIR & HIT MARKER */}
+      <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
+        <div className="relative h-0 w-0">
+          {/* Center dot */}
+          <span
+            className="absolute -top-[1.5px] -left-[1.5px] h-[3px] w-[3px] rounded-full shadow-[0_0_2px_rgba(0,0,0,0.95)]"
+            style={{ backgroundColor: reticleColor }}
+          />
+          {/* Top tick */}
+          <span
+            className="absolute -left-[1px] h-[7px] w-[2px] shadow-[0_0_2px_rgba(0,0,0,0.95)]"
+            style={{
+              bottom: `${reticleSpread}px`,
+              backgroundColor: reticleColor,
+            }}
+          />
+          {/* Bottom tick */}
+          <span
+            className="absolute -left-[1px] h-[7px] w-[2px] shadow-[0_0_2px_rgba(0,0,0,0.95)]"
+            style={{
+              top: `${reticleSpread}px`,
+              backgroundColor: reticleColor,
+            }}
+          />
+          {/* Left tick */}
+          <span
+            className="absolute -top-[1px] h-[2px] w-[7px] shadow-[0_0_2px_rgba(0,0,0,0.95)]"
+            style={{
+              right: `${reticleSpread}px`,
+              backgroundColor: reticleColor,
+            }}
+          />
+          {/* Right tick */}
+          <span
+            className="absolute -top-[1px] h-[2px] w-[7px] shadow-[0_0_2px_rgba(0,0,0,0.95)]"
+            style={{
+              left: `${reticleSpread}px`,
+              backgroundColor: reticleColor,
+            }}
+          />
+
+          {/* Hit Marker X */}
+          {hitAlpha > 0.04 && (
+            <svg
+              width="28"
+              height="28"
+              viewBox="0 0 28 28"
+              className="absolute -top-[14px] -left-[14px]"
+              style={{ opacity: hitAlpha }}
+            >
+              <line x1="5" y1="5" x2="10.5" y2="10.5" stroke={hitColor} strokeWidth="2.2" />
+              <line x1="23" y1="5" x2="17.5" y2="10.5" stroke={hitColor} strokeWidth="2.2" />
+              <line x1="5" y1="23" x2="10.5" y2="17.5" stroke={hitColor} strokeWidth="2.2" />
+              <line x1="23" y1="23" x2="17.5" y2="17.5" stroke={hitColor} strokeWidth="2.2" />
+            </svg>
+          )}
+        </div>
+      </div>
+
       {/* TOP ROW: Compact Left Vitals · Center Alerts · Tight Right Radar + 2x2 Utility Icons */}
-      <div className="flex flex-col gap-1">
+      <div className="relative z-10 flex flex-col gap-1">
         <div className="flex items-start justify-between gap-2">
-          {/* TOP-LEFT: Ultra-compact translucent Vitals Strip (No bulky vertical card) */}
+          {/* TOP-LEFT: Compact Vitals Strip */}
           <div
-            className={`pointer-events-auto border border-slate-700/75 bg-[#0F1419]/82 px-2 py-1.5 shadow-xl backdrop-blur-xs ${
+            className={`pointer-events-auto border border-slate-700/80 bg-[#0F1419]/88 px-2 py-1.5 shadow-xl ${
               isNarrowPortrait
                 ? 'min-w-0 flex-1 max-w-[188px]'
                 : isTouchOrCompact
@@ -330,7 +524,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
           >
             {/* Row 1: Level · Power · DEF · Scrap */}
             <div className="flex items-center justify-between gap-1 font-mono text-[11px] font-bold tabular-nums">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <span className="text-amber-400">LV.{hud.level}</span>
                 <span
                   className="shrink-0 font-mono text-[10px] font-bold"
@@ -346,8 +540,11 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   </>
                 )}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="flex items-center gap-0.5 text-emerald-400" title={`Giảm ${hud.damageReductionPct}% sát thương`}>
+              <div className="flex shrink-0 items-center gap-2">
+                <span
+                  className="flex items-center gap-0.5 text-emerald-400"
+                  title={`Giảm ${hud.damageReductionPct}% sát thương`}
+                >
                   <Shield className="h-3 w-3" />
                   {hud.totalDef.toLocaleString()}
                 </span>
@@ -395,7 +592,10 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   style={{ width: `${xpPct}%` }}
                 />
               </div>
-              <div className="h-1 w-full overflow-hidden bg-slate-900" title={`Không Kích Quá Tải (${hud.overdriveCharge}%)`}>
+              <div
+                className="h-1 w-full overflow-hidden bg-slate-900"
+                title={`Không Kích Quá Tải (${hud.overdriveCharge}%)`}
+              >
                 <div
                   className={`h-full transition-all duration-150 ${
                     hud.overdriveActiveTimer > 0
@@ -453,7 +653,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 onClick={onToggleAutoFire}
                 className={`shrink-0 whitespace-nowrap border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide transition-colors cursor-pointer ${
                   hud.autoFireEnabled
-                    ? 'border-emerald-500/60 bg-emerald-950/70 text-emerald-300'
+                    ? 'border-emerald-500/60 bg-emerald-950/75 text-emerald-300'
                     : 'border-slate-700 bg-slate-900 text-slate-400'
                 }`}
                 title="Bật/tắt chế độ Auto: tự bắn, tự ném lựu & tự Không Kích (V)"
@@ -463,19 +663,18 @@ export const CombatHud: React.FC<CombatHudProps> = ({
             </div>
           </div>
 
-          {/* TOP-CENTER: Boss Bar & Toasts (when enough horizontal space) */}
+          {/* TOP-CENTER: Dungeon Banner, Boss Bar & Toasts */}
           {!isNarrowPortrait && (
             <div className="flex flex-1 justify-center px-2">{centerAlerts}</div>
           )}
 
-          {/* TOP-RIGHT: Tight 2x2 Action Rail + Exact-Fit Square Radar (ZERO dead black space!) */}
+          {/* TOP-RIGHT: 2x2 Utility Icons + Square Tactical Radar */}
           <div className="pointer-events-auto flex items-start gap-1.5">
-            {/* 2x2 Compact Action Buttons */}
             <div className="grid grid-cols-2 gap-1">
               <button
                 type="button"
                 onClick={onOpenCharacter}
-                className={`relative flex items-center justify-center border border-amber-500/60 bg-[#0F1419]/85 text-amber-300 hover:bg-amber-950/70 active:scale-95 cursor-pointer ${
+                className={`relative flex items-center justify-center border border-amber-500/60 bg-[#0F1419]/90 text-amber-300 hover:bg-amber-950/80 active:scale-95 cursor-pointer ${
                   isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
                 }`}
                 title="Xưởng Trang Bị, Nâng Cấp & Chiến Công (C)"
@@ -491,29 +690,33 @@ export const CombatHud: React.FC<CombatHudProps> = ({
               <button
                 type="button"
                 onClick={onOpenWorldMap}
-                className={`flex items-center justify-center border border-sky-500/60 bg-[#0F1419]/85 text-sky-300 hover:bg-sky-950/70 active:scale-95 cursor-pointer ${
+                className={`flex items-center justify-center border border-sky-500/60 bg-[#0F1419]/90 text-sky-300 hover:bg-sky-950/80 active:scale-95 cursor-pointer ${
                   isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
                 }`}
-                title="Bản Đồ Địa Cầu (M)"
-                aria-label="Bản Đồ Địa Cầu"
+                title="Bản Đồ Địa Cầu & Bí Cảnh (M)"
+                aria-label="Bản Đồ Địa Cầu & Bí Cảnh"
               >
                 <MapIcon className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={onToggleMute}
-                className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/85 text-slate-300 hover:bg-slate-800 active:scale-95 cursor-pointer ${
+                className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-300 hover:bg-slate-800 active:scale-95 cursor-pointer ${
                   isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
                 }`}
                 title={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
                 aria-label="Âm thanh"
               >
-                {muted ? <VolumeX className="h-4 w-4 text-slate-400" /> : <Volume2 className="h-4 w-4" />}
+                {muted ? (
+                  <VolumeX className="h-4 w-4 text-slate-400" />
+                ) : (
+                  <Volume2 className="h-4 w-4" />
+                )}
               </button>
               <button
                 type="button"
                 onClick={onPause}
-                className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/85 text-slate-200 hover:bg-slate-800 active:scale-95 cursor-pointer ${
+                className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-200 hover:bg-slate-800 active:scale-95 cursor-pointer ${
                   isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
                 }`}
                 title="Tạm dừng (Esc)"
@@ -523,17 +726,17 @@ export const CombatHud: React.FC<CombatHudProps> = ({
               </button>
             </div>
 
-            {/* Exact-Fit Square Radar Frame */}
+            {/* Square Tactical Radar */}
             <div
-              className="flex flex-col border border-slate-700/80 bg-[#0F1419]/85 p-1 shadow-xl backdrop-blur-xs"
+              className="flex flex-col border border-slate-700/80 bg-[#0F1419]/90 p-1 shadow-xl"
               style={{ width: radarSize + 10 }}
             >
               <div
                 className="truncate text-center font-display text-[10px] font-bold tracking-wide uppercase leading-tight"
-                style={{ color: biomeMeta.color }}
-                title={hud.landmarkName}
+                style={{ color: hud.dungeon ? '#C084FC' : biomeMeta.color }}
+                title={hud.dungeon ? hud.dungeon.name : hud.landmarkName}
               >
-                {hud.landmarkName}
+                {hud.dungeon ? hud.dungeon.name : hud.landmarkName}
               </div>
               <div
                 className="relative mt-0.5 overflow-hidden border border-slate-700/90"
@@ -545,29 +748,30 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   height={128}
                   className="block h-full w-full cursor-pointer"
                   onClick={onOpenWorldMap}
-                  title="Chạm để mở Bản Đồ Địa Cầu (M)"
+                  title="Chạm để mở Bản Đồ & Bí Cảnh (M)"
                 />
-                <div className="pointer-events-none absolute right-0 bottom-0 left-0 bg-[#0F1419]/78 px-1 py-0.5 text-center font-mono text-[8px] font-semibold text-slate-300 tabular-nums">
-                  Lv.{hud.zoneLevel} · {hud.distanceFromBase}m
+                <div className="pointer-events-none absolute right-0 bottom-0 left-0 bg-[#0F1419]/82 px-1 py-0.5 text-center font-mono text-[8px] font-semibold text-slate-300 tabular-nums">
+                  {hud.dungeon
+                    ? `Bí Cảnh · Lv.${hud.dungeon.recommendedLevel}`
+                    : `Lv.${hud.zoneLevel} · ${hud.distanceFromBase}m`}
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Portrait-only alerts below top bar */}
         {isNarrowPortrait && <div className="flex justify-center">{centerAlerts}</div>}
       </div>
 
       {/* BOTTOM CONTROLS */}
-      <div className="flex flex-col gap-1.5">
+      <div className="relative z-10 flex flex-col gap-1.5">
         {/* Tappable Compact Interact Prompt */}
         {hud.interactPrompt && (
           <div className="flex justify-center">
             <button
               type="button"
               onClick={onInteract}
-              className="pointer-events-auto border border-amber-500/80 bg-[#0F1419]/90 px-3.5 py-1.5 text-center shadow-xl active:scale-95 cursor-pointer"
+              className="pointer-events-auto border border-amber-500/85 bg-[#0F1419]/94 px-3.5 py-1.5 text-center shadow-xl active:scale-95 cursor-pointer"
             >
               <span className="text-xs font-bold text-amber-300">
                 {isTouchOrCompact ? 'Chạm: ' : '[E] '}
@@ -582,7 +786,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
           <div className="flex flex-col gap-1.5">
             {isNarrowPortrait && (
               <div className="flex justify-center">
-                <div className="pointer-events-auto flex items-center gap-1 border border-slate-700/75 bg-[#0F1419]/82 p-1 backdrop-blur-xs">
+                <div className="pointer-events-auto flex items-center gap-1 border border-slate-700/80 bg-[#0F1419]/88 p-1">
                   {WEAPON_ORDER.map((wId) => {
                     const def = WEAPONS[wId];
                     const unlocked = hud.unlockedWeapons.includes(wId);
@@ -599,15 +803,16 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                           active
                             ? 'border-amber-400 bg-amber-500/25 text-white'
                             : unlocked
-                            ? 'border-slate-700 bg-slate-900/85 text-slate-300'
-                            : 'border-slate-800 bg-slate-950/60 text-slate-600'
+                            ? 'border-slate-700 bg-slate-900/90 text-slate-300'
+                            : 'border-slate-800 bg-slate-950/70 text-slate-600'
                         }`}
                       >
                         <span
                           className="font-display text-sm font-extrabold leading-none"
                           style={{ color: unlocked ? def.color : '#475569' }}
                         >
-                          {def.code}{evolved ? '★' : ''}
+                          {def.code}
+                          {evolved ? '★' : ''}
                         </span>
                         <span className="mt-0.5 font-mono text-[8px] text-slate-400 tabular-nums">
                           {unlocked ? `${lv}` : '—'}
@@ -620,14 +825,14 @@ export const CombatHud: React.FC<CombatHudProps> = ({
             )}
 
             <div className="flex items-end justify-between gap-2">
-              {/* Left Thumb: Translucent Virtual Joystick */}
+              {/* Left Thumb: Virtual Movement Joystick */}
               <div className="pointer-events-auto">
                 <MobileJoystick onMove={onJoystickMove} />
               </div>
 
               {/* Center (Landscape): Compact 4-Weapon Switcher */}
               {!isNarrowPortrait && (
-                <div className="pointer-events-auto flex items-center gap-1 border border-slate-700/75 bg-[#0F1419]/82 p-1 backdrop-blur-xs">
+                <div className="pointer-events-auto flex items-center gap-1 border border-slate-700/80 bg-[#0F1419]/88 p-1">
                   {WEAPON_ORDER.map((wId) => {
                     const def = WEAPONS[wId];
                     const unlocked = hud.unlockedWeapons.includes(wId);
@@ -644,15 +849,16 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                           active
                             ? 'border-amber-400 bg-amber-500/25 text-white'
                             : unlocked
-                            ? 'border-slate-700 bg-slate-900/85 text-slate-300'
-                            : 'border-slate-800 bg-slate-950/60 text-slate-600'
+                            ? 'border-slate-700 bg-slate-900/90 text-slate-300'
+                            : 'border-slate-800 bg-slate-950/70 text-slate-600'
                         }`}
                       >
                         <span
                           className="font-display text-sm font-extrabold leading-none"
                           style={{ color: unlocked ? def.color : '#475569' }}
                         >
-                          {def.code}{evolved ? '★' : ''}
+                          {def.code}
+                          {evolved ? '★' : ''}
                         </span>
                         <span className="mt-0.5 font-mono text-[8px] text-slate-400 tabular-nums">
                           {unlocked ? `${lv}` : '—'}
@@ -663,7 +869,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 </div>
               )}
 
-              {/* Right Thumb: Tactile Circular Action Buttons (ULT · Dodge · Grenade · Heal) */}
+              {/* Right Thumb: Tactile Action Buttons (ULT · Dodge · Grenade · Heal · FIRE) */}
               <div className="pointer-events-auto flex items-end gap-1.5">
                 {overdriveReady && (
                   <button
@@ -681,7 +887,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   type="button"
                   onClick={onDodgeRoll}
                   disabled={hud.stamina < 24}
-                  className="flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-sky-400/75 bg-[#0F1419]/80 text-sky-300 shadow-lg active:scale-95 disabled:opacity-40"
+                  className="flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-sky-400/75 bg-[#0F1419]/88 text-sky-300 shadow-lg active:scale-95 disabled:opacity-40"
                   aria-label="Né đòn"
                 >
                   <Wind className="h-4 w-4" />
@@ -692,7 +898,7 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   type="button"
                   onClick={onThrowGrenade}
                   disabled={hud.grenades <= 0 || hud.grenadeCooldown > 0}
-                  className="relative flex h-11 w-11 flex-col items-center justify-center overflow-hidden rounded-full border-2 border-orange-500/80 bg-[#0F1419]/80 text-orange-300 shadow-lg active:scale-95 disabled:opacity-40"
+                  className="relative flex h-11 w-11 flex-col items-center justify-center overflow-hidden rounded-full border-2 border-orange-500/80 bg-[#0F1419]/88 text-orange-300 shadow-lg active:scale-95 disabled:opacity-40"
                   aria-label="Ném Lựu Đạn"
                 >
                   {hud.autoFireEnabled && (
@@ -721,19 +927,53 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   type="button"
                   onClick={onUseMedkit}
                   disabled={hud.medkits <= 0 || hud.hp >= hud.maxHp}
-                  className="flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-emerald-500/80 bg-[#0F1419]/80 text-emerald-300 shadow-lg active:scale-95 disabled:opacity-40"
+                  className="flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-emerald-500/80 bg-[#0F1419]/88 text-emerald-300 shadow-lg active:scale-95 disabled:opacity-40"
                   aria-label="Hồi máu"
                 >
                   <Heart className="h-4 w-4" />
                   <span className="font-mono text-[9px] font-bold tabular-nums">{hud.medkits}</span>
                 </button>
+
+                {/* Hold-to-Fire TPS Trigger Button */}
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setFiringHeld(true);
+                    onManualFireChange(true);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    setFiringHeld(false);
+                    onManualFireChange(false);
+                  }}
+                  onPointerCancel={() => {
+                    setFiringHeld(false);
+                    onManualFireChange(false);
+                  }}
+                  onPointerLeave={() => {
+                    if (firingHeld) {
+                      setFiringHeld(false);
+                      onManualFireChange(false);
+                    }
+                  }}
+                  className={`flex h-13 w-13 touch-none flex-col items-center justify-center rounded-full border-2 shadow-xl transition-transform ${
+                    firingHeld
+                      ? 'scale-95 border-amber-300 bg-red-600/90 text-white'
+                      : 'border-red-500 bg-red-950/90 text-red-200'
+                  }`}
+                  aria-label="Giữ để bắn"
+                >
+                  <Crosshair className="h-5 w-5" />
+                  <span className="text-[8px] font-black uppercase">Bắn</span>
+                </button>
               </div>
             </div>
           </div>
         ) : (
-          /* DESKTOP BOTTOM WEAPON BELT */
-          <div className="flex justify-center">
-            <div className="pointer-events-auto flex items-center gap-1.5 border border-slate-700/80 bg-[#0F1419]/88 px-2.5 py-1.5 shadow-2xl backdrop-blur-xs">
+          /* DESKTOP BOTTOM WEAPON BELT + COMPACT TPS KEYBAR */
+          <div className="flex flex-col items-center gap-1">
+            <div className="pointer-events-auto flex items-center gap-1.5 border border-slate-700/85 bg-[#0F1419]/90 px-2.5 py-1.5 shadow-2xl">
               {WEAPON_ORDER.map((wId, idx) => {
                 const def = WEAPONS[wId];
                 const unlocked = hud.unlockedWeapons.includes(wId);
@@ -753,7 +993,11 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                         ? 'border-slate-700 bg-slate-900/90 text-slate-300 hover:border-slate-500 cursor-pointer'
                         : 'border-slate-800 bg-slate-950/70 text-slate-600 cursor-not-allowed'
                     }`}
-                    title={unlocked ? `${def.name}${evolved ? ' ★ (Tiến Hoá)' : ''} (Lv.${lv}/100)` : `Mở khoá ${def.name} trong Xưởng (C)`}
+                    title={
+                      unlocked
+                        ? `${def.name}${evolved ? ' ★ (Tiến Hoá)' : ''} (Lv.${lv}/100)`
+                        : `Mở khoá ${def.name} trong Xưởng (C)`
+                    }
                   >
                     <span className="absolute top-0.5 left-1 font-mono text-[8px] text-slate-500">
                       {idx + 1}
@@ -762,7 +1006,8 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                       className="font-display text-base font-extrabold leading-none"
                       style={{ color: unlocked ? def.color : '#475569' }}
                     >
-                      {def.code}{evolved ? '★' : ''}
+                      {def.code}
+                      {evolved ? '★' : ''}
                     </span>
                     <span className="mt-0.5 font-mono text-[8px] text-slate-400 tabular-nums">
                       {unlocked ? `Lv.${lv}` : 'Khoá'}
@@ -830,6 +1075,10 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 </div>
                 <span className="text-[9px] text-slate-400">Máu (F)</span>
               </button>
+            </div>
+
+            <div className="bg-[#0F1419]/80 px-2.5 py-0.5 font-mono text-[10px] text-slate-400">
+              WASD di chuyển · Kéo chuột/Click xoay &amp; bắn · Space né · E tương tác · M Bí Cảnh
             </div>
           </div>
         )}

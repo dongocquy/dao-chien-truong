@@ -898,6 +898,7 @@ export function createNewSaveState(): SavedGameState {
     },
     discoveredLandmarks: ['lm_base'],
     defeatedRimBosses: [],
+    clearedDungeons: [],
     totalKills: 0,
     totalLootCollected: 0,
     maxDistanceTiles: 0,
@@ -925,6 +926,7 @@ export function loadSavedGame(): SavedGameState | null {
         parsed.gear[slot].setId = 'jungle';
       }
     }
+    parsed.clearedDungeons = parsed.clearedDungeons ?? [];
     parsed.perks = parsed.perks ?? {};
     parsed.evolvedWeapons = parsed.evolvedWeapons ?? [];
     parsed.claimedAchievements = parsed.claimedAchievements ?? [];
