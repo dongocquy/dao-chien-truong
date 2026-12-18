@@ -26,7 +26,7 @@ async function startServer() {
 
   // Mount raw body reader strictly for /api/* and bridge to Hono (identical runtime contract to Cloudflare Workers)
   const smallApiRaw = express.raw({ type: '*/*', limit: '1mb' });
-  const uploadApiRaw = express.raw({ type: '*/*', limit: '22mb' });
+  const uploadApiRaw = express.raw({ type: '*/*', limit: '52mb' });
   app.use(
     '/api',
     (req, res, next) => {

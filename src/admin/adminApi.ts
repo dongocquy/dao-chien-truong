@@ -197,24 +197,107 @@ export async function fetchModelAssets(token: string): Promise<StoredModelAssetS
 export async function uploadLocalModelAsset(
   token: string,
   file: File,
-  customName?: string
+  customName?: string,
+  onProgress?: (pct: number) => void
 ): Promise<StoredModelAssetSummary> {
-  const buffer = await file.arrayBuffer();
-  const displayName = (customName?.trim() || file.name || 'model.glb').slice(0, 80);
-  const res = await fetch('/api/admin/assets/upload', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'model/gltf-binary',
-      'X-Model-Name': encodeURIComponent(displayName),
-    },
-    body: buffer,
-  });
-  const data = await parseJsonSafe<{ asset: StoredModelAssetSummary }>(res);
-  if (!res.ok || !data.asset) {
-    throw new Error(data.error || 'Không thể tải file .glb lên máy chủ.');
+  const MAX_CLIENT_BYTES = 80 * 1024 * 1024;
+  if (file.size < 12) {
+    throw new Error('File rỗng hoặc không hợp lệ.');
   }
-  return data.asset;
+  if (file.size > MAX_CLIENT_BYTES) {
+    throw new Error('File GLB vượt quá giới hạn tối đa 80 MB. Hãy giảm độ phân giải texture khi Export từ Tripo.');
+  }
+
+  // Verify GLB "glTF" magic header client-side before starting upload
+  const headerBuf = await file.slice(0, 4).arrayBuffer();
+  const h = new Uint8Array(headerBuf);
+  if (h[0] !== 0x67 || h[1] !== 0x6c || h[2] !== 0x54 || h[3] !== 0x46) {
+    throw new Error('File không đúng định dạng nhị phân GLB (.glb chuẩn glTF 2.0). Hãy xuất dạng GLB từ Tripo Studio.');
+  }
+
+  const displayName = (customName?.trim() || file.name || 'model.glb').slice(0, 80);
+  onProgress?.(1);
+
+  // Step 1: Initialize chunked upload session
+  const initRes = await fetch('/api/admin/assets/upload/init', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ name: displayName, byteSize: file.size }),
+  });
+  const initData = await parseJsonSafe<{
+    assetId: string;
+    chunkBytes: number;
+    chunkCount: number;
+  }>(initRes);
+  if (!initRes.ok || !initData.assetId) {
+    throw new Error(initData.error || 'Không thể khởi tạo phiên tải file .glb lên máy chủ.');
+  }
+
+  const { assetId, chunkBytes, chunkCount } = initData;
+  let completed = 0;
+
+  // Step 2: Upload 256 KB chunks with controlled concurrency (4 parallel requests)
+  const uploadOneChunk = async (index: number) => {
+    const start = index * chunkBytes;
+    const end = Math.min(file.size, start + chunkBytes);
+    const chunkBuf = await file.slice(start, end).arrayBuffer();
+    const res = await fetch(
+      `/api/admin/assets/upload/${encodeURIComponent(assetId)}/chunk/${index}`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: chunkBuf,
+      }
+    );
+    const data = await parseJsonSafe<{ ok: boolean }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || `Lỗi khi gửi phần dữ liệu ${index + 1}/${chunkCount}.`);
+    }
+    completed += 1;
+    onProgress?.(Math.min(98, Math.round((completed / chunkCount) * 96) + 2));
+  };
+
+  try {
+    // Always upload chunk 0 first so server validates GLB magic header immediately
+    await uploadOneChunk(0);
+
+    let nextIdx = 1;
+    const concurrency = Math.min(4, Math.max(1, chunkCount - 1));
+    const workers: Promise<void>[] = [];
+    for (let w = 0; w < concurrency; w++) {
+      workers.push(
+        (async () => {
+          while (nextIdx < chunkCount) {
+            const idx = nextIdx++;
+            await uploadOneChunk(idx);
+          }
+        })()
+      );
+    }
+    await Promise.all(workers);
+
+    // Step 3: Finalize and verify chunk completeness
+    const completeRes = await fetch(
+      `/api/admin/assets/upload/${encodeURIComponent(assetId)}/complete`,
+      {
+        method: 'POST',
+        headers: authHeaders(token),
+      }
+    );
+    const completeData = await parseJsonSafe<{ asset: StoredModelAssetSummary }>(completeRes);
+    if (!completeRes.ok || !completeData.asset) {
+      throw new Error(completeData.error || 'Không thể hoàn tất lưu file .glb trên máy chủ.');
+    }
+    onProgress?.(100);
+    return completeData.asset;
+  } catch (err) {
+    // Clean up incomplete asset on error
+    void deleteModelAssetApi(token, assetId).catch(() => {});
+    throw err;
+  }
 }
 
 export async function deleteModelAssetApi(token: string, assetId: string): Promise<void> {

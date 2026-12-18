@@ -91,6 +91,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
   const [assets, setAssets] = useState<StoredModelAssetSummary[]>([]);
   const [loadingAssets, setLoadingAssets] = useState<boolean>(false);
   const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
 
   // Tripo API state
   const [tripoConfigured, setTripoConfigured] = useState<boolean | null>(null);
@@ -191,8 +192,11 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
       return;
     }
     setUploadingTarget(targetField);
+    setUploadProgress(0);
     try {
-      const saved = await uploadLocalModelAsset(token, file, file.name);
+      const saved = await uploadLocalModelAsset(token, file, file.name, (pct) => {
+        setUploadProgress(pct);
+      });
       setAssets((prev) => [saved, ...prev]);
       if (targetField === 'modelUrl') {
         updateSlot({
@@ -214,6 +218,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
       });
     } finally {
       setUploadingTarget(null);
+      setUploadProgress(0);
     }
   };
 
@@ -740,7 +745,9 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                 />
                 <label className="flex items-center justify-center gap-1.5 whitespace-nowrap border border-emerald-500/70 bg-emerald-950/60 px-3.5 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-900/70 cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
-                  {uploadingTarget === 'modelUrl' ? 'Đang tải...' : 'Upload Model chính (.glb)'}
+                  {uploadingTarget === 'modelUrl'
+                    ? `Đang tải ${uploadProgress}%...`
+                    : 'Upload Model chính (.glb)'}
                   <input
                     type="file"
                     accept=".glb"
@@ -784,7 +791,9 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                       />
                       <label className="flex items-center justify-center gap-1 border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:border-sky-400 cursor-pointer">
                         <Upload className="h-3 w-3" />
-                        {uploadingTarget === item.key ? 'Đang tải...' : 'Upload .glb'}
+                        {uploadingTarget === item.key
+                          ? `Đang tải ${uploadProgress}%...`
+                          : 'Upload .glb'}
                         <input
                           type="file"
                           accept=".glb"

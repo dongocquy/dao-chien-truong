@@ -1,5 +1,5 @@
 const TRIPO_BASE_URL = 'https://openapi.tripo3d.ai/v3';
-const MAX_GLB_BYTES = 20 * 1024 * 1024; // 20 MB cap
+const MAX_GLB_BYTES = 50 * 1024 * 1024; // 50 MB cap for Tripo API downloads
 
 const ALLOWED_DOWNLOAD_HOST_SUFFIXES = [
   'tripo3d.ai',
@@ -268,12 +268,12 @@ export async function downloadTripoTaskGlb(
 
   const contentLength = Number(res.headers.get('content-length') ?? 0);
   if (contentLength > MAX_GLB_BYTES) {
-    throw new Error('File GLB vượt quá giới hạn tối đa 20 MB.');
+    throw new Error('File GLB vượt quá giới hạn tối đa 50 MB.');
   }
 
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (bytes.byteLength > MAX_GLB_BYTES) {
-    throw new Error('File GLB vượt quá giới hạn tối đa 20 MB.');
+    throw new Error('File GLB vượt quá giới hạn tối đa 50 MB.');
   }
   if (!isValidGlbBinary(bytes)) {
     throw new Error('Dữ liệu tải về không phải file nhị phân GLB hợp lệ.');

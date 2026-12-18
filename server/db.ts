@@ -354,8 +354,9 @@ export async function getOrCreateServerSecret(db: D1Database, key: string): Prom
   return persisted?.value && persisted.value.length >= 16 ? persisted.value : generated;
 }
 
-const MODEL_CHUNK_BYTES = 256 * 1024; // 256 KB raw (~341 KB base64 per row, well under D1 row cap)
-const MODEL_READ_BATCH_CHUNKS = 6; // Read 6 chunks (~1.5 MB raw) per D1 query to stay well under wire limits
+export const MODEL_CHUNK_BYTES = 256 * 1024; // 256 KB raw (~341 KB base64 per row, well under D1 row cap)
+export const MAX_MODEL_BYTES = 80 * 1024 * 1024; // 80 MB max via chunked upload
+export const MODEL_READ_BATCH_CHUNKS = 8; // Read 8 chunks (~2 MB raw) per D1 query
 
 function encodeChunkBase64(bytes: Uint8Array): string {
   const step = 0x8000;
@@ -386,6 +387,103 @@ interface ModelAssetRow {
   tripo_task_id: string | null;
   created_at: string;
   created_by: string;
+}
+
+export async function initModelAssetUpload(
+  db: D1Database,
+  input: {
+    name: string;
+    source: 'local' | 'tripo';
+    byteSize: number;
+    chunkCount: number;
+    tripoTaskId?: string | null;
+    actor: string;
+  }
+): Promise<{ id: string; chunkBytes: number }> {
+  await ensureSchema(db);
+  const id = `m3d_${randomHex(10)}`;
+  const cleanName = input.name.trim().slice(0, 80) || `${id}.glb`;
+  const now = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO model_assets (id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by)
+       VALUES (?, ?, ?, 'model/gltf-binary', ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      id,
+      cleanName,
+      input.source,
+      input.byteSize,
+      input.chunkCount,
+      input.tripoTaskId ?? null,
+      now,
+      input.actor
+    )
+    .run();
+
+  return { id, chunkBytes: MODEL_CHUNK_BYTES };
+}
+
+export async function saveModelAssetChunk(
+  db: D1Database,
+  assetId: string,
+  chunkIndex: number,
+  bytes: Uint8Array
+): Promise<boolean> {
+  await ensureSchema(db);
+  const meta = await db
+    .prepare('SELECT chunk_count FROM model_assets WHERE id = ?')
+    .bind(assetId)
+    .first<{ chunk_count: number }>();
+  if (!meta) return false;
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= Number(meta.chunk_count)) {
+    return false;
+  }
+
+  const encoded = encodeChunkBase64(bytes);
+  await db
+    .prepare(
+      'INSERT OR REPLACE INTO model_asset_chunks (asset_id, chunk_index, data) VALUES (?, ?, ?)'
+    )
+    .bind(assetId, chunkIndex, encoded)
+    .run();
+  return true;
+}
+
+export async function finalizeModelAssetUpload(
+  db: D1Database,
+  assetId: string
+): Promise<StoredModelAssetSummary | null> {
+  await ensureSchema(db);
+  const meta = await db
+    .prepare(
+      'SELECT id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by FROM model_assets WHERE id = ?'
+    )
+    .bind(assetId)
+    .first<ModelAssetRow>();
+  if (!meta) return null;
+
+  const countRow = await db
+    .prepare('SELECT COUNT(*) as cnt FROM model_asset_chunks WHERE asset_id = ?')
+    .bind(assetId)
+    .first<{ cnt: number }>();
+  const uploadedChunks = Number(countRow?.cnt ?? 0);
+  if (uploadedChunks !== Number(meta.chunk_count)) {
+    await deleteModelAsset(db, assetId);
+    return null;
+  }
+
+  return {
+    id: meta.id,
+    name: meta.name,
+    url: `/api/assets/${meta.id}`,
+    source: meta.source === 'tripo' ? 'tripo' : 'local',
+    byteSize: Number(meta.byte_size) || 0,
+    tripoTaskId: meta.tripo_task_id ?? null,
+    createdAt: meta.created_at,
+    createdBy: meta.created_by,
+  };
 }
 
 export async function saveModelAsset(
@@ -434,7 +532,6 @@ export async function saveModelAsset(
         .run();
     }
   } catch (err) {
-    // Clean up partial chunks & metadata so corrupted/truncated GLBs are never served
     try {
       await db.prepare('DELETE FROM model_asset_chunks WHERE asset_id = ?').bind(id).run();
       await db.prepare('DELETE FROM model_assets WHERE id = ?').bind(id).run();
@@ -493,37 +590,61 @@ function toUint8ArrayChunk(val: unknown): Uint8Array {
   return new Uint8Array(0);
 }
 
-export async function getModelAssetBinary(
+export async function getModelAssetMeta(
   db: D1Database,
   id: string
-): Promise<{ bytes: Uint8Array; mimeType: string; name: string } | null> {
+): Promise<{
+  id: string;
+  name: string;
+  mimeType: string;
+  byteSize: number;
+  chunkCount: number;
+} | null> {
   await ensureSchema(db);
   const meta = await db
     .prepare('SELECT id, name, mime_type, byte_size, chunk_count FROM model_assets WHERE id = ?')
     .bind(id)
     .first<Pick<ModelAssetRow, 'id' | 'name' | 'mime_type' | 'byte_size' | 'chunk_count'>>();
+  if (!meta) return null;
+  return {
+    id: meta.id,
+    name: meta.name,
+    mimeType: meta.mime_type || 'model/gltf-binary',
+    byteSize: Number(meta.byte_size) || 0,
+    chunkCount: Math.max(1, Number(meta.chunk_count) || 1),
+  };
+}
 
+export async function getModelAssetChunkRange(
+  db: D1Database,
+  id: string,
+  startIdx: number,
+  endIdx: number
+): Promise<Uint8Array[]> {
+  const chunksRes = await db
+    .prepare(
+      'SELECT chunk_index, data FROM model_asset_chunks WHERE asset_id = ? AND chunk_index >= ? AND chunk_index < ? ORDER BY chunk_index ASC'
+    )
+    .bind(id, startIdx, endIdx)
+    .all<{ chunk_index: number; data: unknown }>();
+  return (chunksRes.results ?? []).map((row) => toUint8ArrayChunk(row.data));
+}
+
+export async function getModelAssetBinary(
+  db: D1Database,
+  id: string
+): Promise<{ bytes: Uint8Array; mimeType: string; name: string } | null> {
+  const meta = await getModelAssetMeta(db, id);
   if (!meta) return null;
 
-  const expectedChunks = Math.max(1, Number(meta.chunk_count) || 1);
-  const expectedSize = Number(meta.byte_size) || 0;
   const chunks: Uint8Array[] = [];
-
-  for (let startIdx = 0; startIdx < expectedChunks; startIdx += MODEL_READ_BATCH_CHUNKS) {
-    const endIdx = startIdx + MODEL_READ_BATCH_CHUNKS;
-    const chunksRes = await db
-      .prepare(
-        'SELECT chunk_index, data FROM model_asset_chunks WHERE asset_id = ? AND chunk_index >= ? AND chunk_index < ? ORDER BY chunk_index ASC'
-      )
-      .bind(id, startIdx, endIdx)
-      .all<{ chunk_index: number; data: unknown }>();
-    for (const row of chunksRes.results ?? []) {
-      chunks.push(toUint8ArrayChunk(row.data));
-    }
+  for (let startIdx = 0; startIdx < meta.chunkCount; startIdx += MODEL_READ_BATCH_CHUNKS) {
+    const batch = await getModelAssetChunkRange(db, id, startIdx, startIdx + MODEL_READ_BATCH_CHUNKS);
+    chunks.push(...batch);
   }
 
   const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
-  if (totalLen === 0 || (expectedSize > 0 && totalLen !== expectedSize)) {
+  if (totalLen === 0 || (meta.byteSize > 0 && totalLen !== meta.byteSize)) {
     return null;
   }
 
@@ -536,7 +657,7 @@ export async function getModelAssetBinary(
 
   return {
     bytes: merged,
-    mimeType: meta.mime_type || 'model/gltf-binary',
+    mimeType: meta.mimeType,
     name: meta.name,
   };
 }

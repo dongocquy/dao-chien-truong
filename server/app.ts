@@ -15,15 +15,22 @@ import {
   createAdminSession,
   deleteAdminSession,
   deleteModelAsset,
+  finalizeModelAssetUpload,
   findActiveAdminSession,
   getAdminCredential,
-  getModelAssetBinary,
+  getModelAssetChunkRange,
+  getModelAssetMeta,
   getOrCreateServerSecret,
   getSystemConfigEnvelope,
+  initModelAssetUpload,
   listAuditLogs,
   listModelAssets,
+  MAX_MODEL_BYTES,
+  MODEL_CHUNK_BYTES,
+  MODEL_READ_BATCH_CHUNKS,
   restoreConfigFromAudit,
   saveModelAsset,
+  saveModelAssetChunk,
   saveSystemConfig,
   updateAdminCredential,
 } from './db';
@@ -128,23 +135,54 @@ export function createApiApp() {
     return c.json(envelope);
   });
 
-  // Public binary serving for stored 3D GLB models
+  // Public streaming binary serving for stored 3D GLB models (low-RAM chunked stream)
   app.get('/assets/:id', async (c) => {
     const id = c.req.param('id');
     if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) {
       return c.json({ error: 'ID mô hình không hợp lệ.' }, 400);
     }
-    const asset = await getModelAssetBinary(c.env.DB, id);
-    if (!asset) {
+    const meta = await getModelAssetMeta(c.env.DB, id);
+    if (!meta || meta.byteSize <= 0) {
       return c.json({ error: 'Không tìm thấy mô hình 3D.' }, 404);
     }
-    const bodyCopy = new Uint8Array(asset.bytes.byteLength);
-    bodyCopy.set(asset.bytes);
-    return new Response(bodyCopy.buffer, {
+
+    const db = c.env.DB;
+    let nextIdx = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          if (nextIdx >= meta.chunkCount) {
+            controller.close();
+            return;
+          }
+          const batch = await getModelAssetChunkRange(
+            db,
+            id,
+            nextIdx,
+            nextIdx + MODEL_READ_BATCH_CHUNKS
+          );
+          nextIdx += MODEL_READ_BATCH_CHUNKS;
+          if (batch.length === 0) {
+            controller.error(new Error('Missing model asset chunk'));
+            return;
+          }
+          for (const chunk of batch) {
+            controller.enqueue(chunk);
+          }
+          if (nextIdx >= meta.chunkCount) {
+            controller.close();
+          }
+        } catch (err) {
+          controller.error(err);
+        }
+      },
+    });
+
+    return new Response(stream, {
       status: 200,
       headers: {
-        'Content-Type': asset.mimeType || 'model/gltf-binary',
-        'Content-Length': String(bodyCopy.byteLength),
+        'Content-Type': meta.mimeType || 'model/gltf-binary',
+        'Content-Length': String(meta.byteSize),
         'Cache-Control': 'public, max-age=31536000, immutable',
         'X-Content-Type-Options': 'nosniff',
       },
@@ -379,6 +417,81 @@ export function createApiApp() {
     return c.json({ assets });
   });
 
+  // Chunked upload protocol (supports GLB files up to 80 MB without 413 or Worker RAM spikes)
+  app.post('/admin/assets/upload/init', async (c) => {
+    let body: { name?: unknown; byteSize?: unknown } = {};
+    try {
+      body = (await c.req.json()) as { name?: unknown; byteSize?: unknown };
+    } catch {
+      return c.json({ error: 'Payload khởi tạo tải lên không hợp lệ.' }, 400);
+    }
+    const name =
+      typeof body.name === 'string' && body.name.trim().length > 0
+        ? body.name.trim().slice(0, 80)
+        : 'custom-model.glb';
+    const byteSize = Math.floor(Number(body.byteSize));
+    if (!Number.isFinite(byteSize) || byteSize < 12) {
+      return c.json({ error: 'Kích thước file GLB không hợp lệ.' }, 400);
+    }
+    if (byteSize > MAX_MODEL_BYTES) {
+      return c.json(
+        { error: `File GLB vượt quá giới hạn tối đa ${Math.round(MAX_MODEL_BYTES / (1024 * 1024))} MB.` },
+        413
+      );
+    }
+    const chunkCount = Math.max(1, Math.ceil(byteSize / MODEL_CHUNK_BYTES));
+    const init = await initModelAssetUpload(c.env.DB, {
+      name,
+      source: 'local',
+      byteSize,
+      chunkCount,
+      actor: c.get('adminActor'),
+    });
+    return c.json({
+      ok: true,
+      assetId: init.id,
+      chunkBytes: init.chunkBytes,
+      chunkCount,
+    });
+  });
+
+  app.put('/admin/assets/upload/:id/chunk/:index', async (c) => {
+    const id = c.req.param('id');
+    const chunkIndex = Number(c.req.param('index'));
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id) || !Number.isInteger(chunkIndex) || chunkIndex < 0) {
+      return c.json({ error: 'Tham số chunk không hợp lệ.' }, 400);
+    }
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > MODEL_CHUNK_BYTES) {
+      return c.json({ error: 'Kích thước chunk vượt giới hạn cho phép.' }, 413);
+    }
+    // Validate GLB "glTF" magic header on the very first chunk
+    if (chunkIndex === 0 && (bytes.byteLength < 12 || bytes[0] !== 0x67 || bytes[1] !== 0x6c || bytes[2] !== 0x54 || bytes[3] !== 0x46)) {
+      await deleteModelAsset(c.env.DB, id);
+      return c.json(
+        { error: 'Chỉ hỗ trợ file nhị phân GLB (.glb chuẩn glTF 2.0). Hãy xuất dạng GLB từ Tripo Studio.' },
+        400
+      );
+    }
+    const saved = await saveModelAssetChunk(c.env.DB, id, chunkIndex, bytes);
+    if (!saved) {
+      return c.json({ error: 'Không tìm thấy phiên tải lên hoặc chỉ số chunk không khớp.' }, 404);
+    }
+    return c.json({ ok: true, chunkIndex });
+  });
+
+  app.post('/admin/assets/upload/:id/complete', async (c) => {
+    const id = c.req.param('id');
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) {
+      return c.json({ error: 'ID phiên tải lên không hợp lệ.' }, 400);
+    }
+    const asset = await finalizeModelAssetUpload(c.env.DB, id);
+    if (!asset) {
+      return c.json({ error: 'File tải lên chưa đủ dữ liệu, vui lòng thử lại.' }, 400);
+    }
+    return c.json({ ok: true, asset }, 201);
+  });
+
   app.post('/admin/assets/upload', async (c) => {
     const contentType = (c.req.header('Content-Type') ?? '').toLowerCase();
     let bytes: Uint8Array | null = null;
@@ -416,8 +529,8 @@ export function createApiApp() {
     if (!bytes || bytes.byteLength < 12) {
       return c.json({ error: 'File rỗng hoặc không hợp lệ.' }, 400);
     }
-    if (bytes.byteLength > 20 * 1024 * 1024) {
-      return c.json({ error: 'File GLB vượt quá giới hạn tối đa 20 MB.' }, 413);
+    if (bytes.byteLength > 50 * 1024 * 1024) {
+      return c.json({ error: 'File GLB vượt quá giới hạn 50 MB cho chế độ tải 1 lần.' }, 413);
     }
     if (!isValidGlbBinary(bytes)) {
       return c.json(
