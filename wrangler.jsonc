@@ -16,7 +16,7 @@
     {
       "binding": "DB",
       "database_name": "red-falcon-db",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "80ed52e4-f7d2-4e0c-b673-ece0436c88e3",
       "migrations_dir": "migrations"
     }
   ]
