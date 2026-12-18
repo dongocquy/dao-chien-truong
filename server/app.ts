@@ -39,7 +39,7 @@ import {
 import { WorkerBindings } from './types';
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
-const EPHEMERAL_SESSION_SECRET = randomHex(32);
+let ephemeralSessionSecret: string | null = null;
 
 interface AppVariables {
   adminActor: string;
@@ -48,7 +48,13 @@ interface AppVariables {
 
 function getSessionSecret(env: WorkerBindings): string {
   const configured = env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
+  if (configured && configured.length >= 16) {
+    return configured;
+  }
+  if (!ephemeralSessionSecret) {
+    ephemeralSessionSecret = randomHex(32);
+  }
+  return ephemeralSessionSecret;
 }
 
 function getEnvAdminPassword(env: WorkerBindings): string | null {
