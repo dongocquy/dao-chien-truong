@@ -34,6 +34,26 @@
     -webkit-touch-callout: none;
     user-select: none;
   }
+
+  html[data-admin-mode="true"] {
+    height: auto;
+    min-height: 100dvh;
+    overflow-x: clip;
+    overflow-y: auto;
+    overscroll-behavior: auto;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  html[data-admin-mode="true"] body,
+  html[data-admin-mode="true"] #root {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+    overscroll-behavior: auto;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
 }
 
 .safe-hud {

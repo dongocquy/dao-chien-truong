@@ -15,11 +15,25 @@ function isAdminPath(pathname: string): boolean {
 function RootRouter() {
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
 
+  const adminMode = isAdminPath(pathname);
+
   useEffect(() => {
     const onPopState = () => setPathname(window.location.pathname);
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    const rootEl = document.documentElement;
+    if (adminMode) {
+      rootEl.setAttribute('data-admin-mode', 'true');
+    } else {
+      rootEl.removeAttribute('data-admin-mode');
+    }
+    return () => {
+      rootEl.removeAttribute('data-admin-mode');
+    };
+  }, [adminMode]);
 
   const navigate = useCallback((to: string) => {
     if (window.location.pathname !== to) {

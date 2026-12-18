@@ -576,7 +576,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
   return (
     <div className="flex min-h-screen bg-[#0B1117] text-slate-100">
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-800 bg-[#111822] lg:flex">
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-800 bg-[#111822] lg:sticky lg:top-0 lg:flex lg:h-screen lg:overflow-y-auto">
         <div className="border-b border-slate-800 px-5 py-4">
           <div className="font-display text-lg font-bold tracking-tight text-white">
             Red Falcon Admin
@@ -586,7 +586,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
