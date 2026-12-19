@@ -253,6 +253,8 @@ export class SceneRenderer3D {
   private dogRig: RobotDogRig;
   private customPlayerModel: CustomModelInstance | null = null;
   private playerMuzzleFlash: MuzzleFlash | null = null;
+  /** Barrel tip relative to the player in game units; null when the default commando is shown */
+  public playerMuzzleOffset: { x: number; y: number; height: number } | null = null;
   private customDroneModel: CustomModelInstance | null = null;
   private customDogModel: CustomModelInstance | null = null;
   private customChestModel: CustomModelInstance | null = null;
@@ -1392,15 +1394,19 @@ export class SceneRenderer3D {
       let playerMotion: MotionState = 'idle';
       if (player.isMoving) {
         playerMotion =
-          player.overdriveActive || this.playerMovingDuration > 0.35 ? 'run' : 'walk';
+          !player.isWalking && (player.overdriveActive || this.playerMovingDuration > 0.35)
+            ? 'run'
+            : 'walk';
       } else if (player.muzzleFlash > 0) {
         playerMotion = 'attack';
       }
+      this.playerMuzzleFlash?.restorePose();
       this.customPlayerModel.updateMotion(
         playerMotion,
         dt,
         player.walkCycle,
-        player.overdriveActive ? 1.25 : 1.0
+        // Combat walk covers ground fast, so step twice as quickly to reduce foot sliding
+        player.isWalking ? 2 : player.overdriveActive ? 1.25 : 1.0
       );
       this.customPlayerModel.setFlash(player.hitFlash > 0);
 
@@ -1412,6 +1418,16 @@ export class SceneRenderer3D {
         this.customPlayerModel.modelHolder.rotation.x = -0.09 * kick;
       }
       this.playerMuzzleFlash?.update(Math.min(1, Math.max(0, player.muzzleFlash) / 0.065));
+
+      // Keep the barrel on the aim direction and remember where its tip is for the next shot
+      this.playerMuzzleOffset = null;
+      if (this.playerMuzzleFlash && !player.isRolling) {
+        this.playerMuzzleFlash.aimAlong(
+          _v1.set(Math.cos(player.aimAngle), 0, Math.sin(player.aimAngle))
+        );
+        this.playerMuzzleFlash.getMuzzlePosition(_v1).sub(this.commando.root.position);
+        this.playerMuzzleOffset = { x: _v1.x / WORLD_TO_3D, y: _v1.z / WORLD_TO_3D, height: _v1.y };
+      }
     }
 
     // Active 3D firearm visibility & recoil
@@ -1578,7 +1594,7 @@ export class SceneRenderer3D {
     this.projectileMesh.count = projCount;
     for (let i = 0; i < projCount; i++) {
       const b = state.projectiles[i];
-      const yHeight = b.source === 'drone' ? 1.72 : b.source === 'dog' ? 0.82 : 1.12;
+      const yHeight = b.source === 'drone' ? 1.72 : b.source === 'dog' ? 0.82 : b.height ?? 1.12;
       _v1.set(b.x * WORLD_TO_3D, yHeight, b.y * WORLD_TO_3D);
       const ang = Math.atan2(b.vx, b.vy);
       _quat.setFromAxisAngle(_up, ang);

@@ -8,6 +8,12 @@ import * as THREE from 'three';
 export interface MuzzleFlash {
   /** Call every frame; strength 0 hides the flash, 1 is the moment of the shot */
   update: (strength: number) => void;
+  /** Call before the animation mixer updates: undoes last frame's aim rotation */
+  restorePose: () => void;
+  /** Call after the mixer: turns the torso so the barrel points along `direction` (world, unit) */
+  aimAlong: (direction: THREE.Vector3) => void;
+  /** World position of the barrel tip */
+  getMuzzlePosition: (target: THREE.Vector3) => THREE.Vector3;
   dispose: () => void;
 }
 
@@ -76,7 +82,47 @@ export function attachMuzzleFlash(model: THREE.Object3D): MuzzleFlash | null {
   anchor.add(flame, light);
   hand.add(anchor);
 
+  // Torso bones share the correction; the neck takes it back so the head keeps its animated look
+  const findBone = (name: string) => bones.find((b) => new RegExp(`${name}$`, 'i').test(b.name));
+  const spine = ['Spine', 'Spine1', 'Spine2'].map(findBone).filter((b): b is THREE.Bone => !!b);
+  const neck = findBone('Neck');
+  const posed = neck ? [...spine, neck] : spine;
+  const saved = posed.map(() => new THREE.Quaternion());
+  let isPosed = false;
+
+  const barrelWorld = new THREE.Vector3();
+  const correction = new THREE.Quaternion();
+  const step = new THREE.Quaternion();
+  const parentWorld = new THREE.Quaternion();
+  const identity = new THREE.Quaternion();
+
+  // Apply a world-space rotation to a bone
+  const rotateInWorld = (bone: THREE.Object3D, rotation: THREE.Quaternion) => {
+    bone.parent!.getWorldQuaternion(parentWorld);
+    const local = parentWorld.clone().invert().multiply(rotation).multiply(parentWorld);
+    bone.quaternion.premultiply(local);
+  };
+
   return {
+    restorePose() {
+      if (!isPosed) return;
+      posed.forEach((b, i) => b.quaternion.copy(saved[i]));
+      isPosed = false;
+    },
+    aimAlong(direction: THREE.Vector3) {
+      if (!spine.length) return;
+      posed.forEach((b, i) => saved[i].copy(b.quaternion));
+      isPosed = true;
+      anchor.getWorldQuaternion(parentWorld);
+      barrelWorld.set(0, 0, 1).applyQuaternion(parentWorld);
+      correction.setFromUnitVectors(barrelWorld, direction);
+      step.slerpQuaternions(identity, correction, 1 / spine.length);
+      for (const bone of spine) rotateInWorld(bone, step);
+      if (neck) rotateInWorld(neck, correction.invert());
+    },
+    getMuzzlePosition(target: THREE.Vector3) {
+      return anchor.getWorldPosition(target);
+    },
     update(strength: number) {
       flame.visible = strength > 0;
       light.intensity = strength * 6;

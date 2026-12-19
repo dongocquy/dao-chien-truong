@@ -514,7 +514,7 @@ class GlbAssetRegistry {
               nextAction.paused = false;
               nextAction.timeScale =
                 desiredState === 'walk' || desiredState === 'run'
-                  ? timeScale * Math.max(0.65, Math.min(1.6, moveSpeedRatio))
+                  ? timeScale * Math.max(0.65, Math.min(2, moveSpeedRatio))
                   : timeScale;
             }
 

@@ -275,6 +275,8 @@ export class GameEngine {
   private moveTarget: ClickMoveTarget | null = null;
   private autoFireEnabled = true;
   private playerAttackingTimer = 0;
+  /** Stays above zero while there is something to shoot: the player walks instead of running */
+  private combatWalkTimer = 0;
 
   // Player state
   private player: RenderPlayer;
@@ -418,6 +420,7 @@ export class GameEngine {
       aimAngle: 0,
       walkCycle: 0,
       isMoving: false,
+      isWalking: false,
       isRolling: false,
       rollAngle: 0,
       rollTimer: 0,
@@ -1856,9 +1859,17 @@ export class GameEngine {
       const moveX = fwdX * forwardInput + rightX * rightInput;
       const moveY = fwdY * forwardInput + rightY * rightInput;
 
-      this.moveEntityWithCollision(this.player, moveX * baseSpeed * dt, moveY * baseSpeed * dt, 11);
+      // Auto-fire is only for standing and walking: with a target around, drop to a walk
+      const hasShootingTarget =
+        this.manualFireDown || (this.autoFireEnabled && this.lastLockedEnemyId !== null);
+      // Short hold so a target flickering behind cover does not toggle walk/run every frame
+      this.combatWalkTimer = hasShootingTarget ? 0.4 : Math.max(0, this.combatWalkTimer - dt);
+      this.player.isWalking = this.combatWalkTimer > 0;
+      const pace = this.player.isWalking ? 0.5 : 1;
+
+      this.moveEntityWithCollision(this.player, moveX * baseSpeed * pace * dt, moveY * baseSpeed * pace * dt, 11);
       this.player.isMoving = true;
-      this.player.walkCycle += dt * (1 + this.speedBonusPct / 140);
+      this.player.walkCycle += dt * pace * (1 + this.speedBonusPct / 140);
     } else {
       this.player.isMoving = false;
     }
@@ -2743,8 +2754,10 @@ export class GameEngine {
     const cryoLevel = isEvolved && this.activeWeapon === 'L' ? Math.max(3, cryoLv) : cryoLv;
     const explosiveRadius = isEvolved && this.activeWeapon === 'S' ? 54 : 0;
 
-    const originX = this.player.x + Math.cos(this.player.aimAngle) * 18;
-    const originY = this.player.y - 16 + Math.sin(this.player.aimAngle) * 18;
+    // Spawn at the barrel tip of the custom model when there is one
+    const muzzle = this.renderer3d.playerMuzzleOffset;
+    const originX = this.player.x + (muzzle ? muzzle.x : Math.cos(this.player.aimAngle) * 18);
+    const originY = this.player.y + (muzzle ? muzzle.y : -16 + Math.sin(this.player.aimAngle) * 18);
 
     const bulletColor = isEvolved ? WEAPON_EVOLUTIONS[this.activeWeapon].color : wDef.color;
 
@@ -2756,6 +2769,7 @@ export class GameEngine {
       const damage = Math.round(baseDmg * firepowerMult * (crit ? critMult : 1));
 
       this.projectiles.push({
+        height: muzzle?.height,
         x: originX,
         y: originY,
         vx: Math.cos(angle) * wDef.bulletSpeed,

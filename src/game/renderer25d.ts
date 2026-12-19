@@ -10,6 +10,8 @@ import {
 import { TileType, WorldProp } from './worldMap';
 
 export interface RenderPlayer {
+  /** Moving while in combat: slower, and the only way to fire on the move */
+  isWalking?: boolean;
   x: number;
   y: number;
   aimAngle: number;
@@ -105,6 +107,8 @@ export interface RenderAirDrop {
 }
 
 export interface RenderProjectile {
+  /** 3D spawn height; set when fired from a custom model's barrel */
+  height?: number;
   x: number;
   y: number;
   vx: number;
