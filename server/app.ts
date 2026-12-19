@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { cloneDefaultSystemConfig } from '../shared/systemConfig';
+import { cloneDefaultSystemConfig, SystemConfig } from '../shared/systemConfig';
 import {
   constantTimeEqualString,
   generateSessionToken,
@@ -546,6 +546,84 @@ export function createApiApp() {
       actor: c.get('adminActor'),
     });
     return c.json({ ok: true, asset: saved }, 201);
+  });
+
+  app.post('/admin/assets/:oldId/replace', async (c) => {
+    const oldId = c.req.param('oldId');
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(oldId)) {
+      return c.json({ error: 'ID mô hình cũ không hợp lệ.' }, 400);
+    }
+    let body: { newAssetId?: unknown } = {};
+    try {
+      body = (await c.req.json()) as { newAssetId?: unknown };
+    } catch {
+      return c.json({ error: 'Payload thay thế mô hình không hợp lệ.' }, 400);
+    }
+    const newAssetId = typeof body.newAssetId === 'string' ? body.newAssetId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(newAssetId) || newAssetId === oldId) {
+      return c.json({ error: 'ID mô hình mới không hợp lệ.' }, 400);
+    }
+
+    const newMeta = await getModelAssetMeta(c.env.DB, newAssetId);
+    if (!newMeta) {
+      return c.json({ error: 'Không tìm thấy mô hình mới đã nén trong D1.' }, 404);
+    }
+
+    const oldUrl = `/api/assets/${oldId}`;
+    const newUrl = `/api/assets/${newAssetId}`;
+
+    // Rebind any saved system_config slot pointing to oldUrl -> newUrl
+    const currentEnv = await getSystemConfigEnvelope(c.env.DB);
+    const nextConfig = JSON.parse(JSON.stringify(currentEnv.config)) as SystemConfig;
+    let updatedSlots = 0;
+
+    if (nextConfig.models3d?.slots) {
+      for (const slot of Object.values(nextConfig.models3d.slots)) {
+        if (!slot) continue;
+        let touched = false;
+        if (slot.modelUrl === oldUrl) {
+          slot.modelUrl = newUrl;
+          touched = true;
+        }
+        if (slot.walkAnimUrl === oldUrl) {
+          slot.walkAnimUrl = newUrl;
+          touched = true;
+        }
+        if (slot.runAnimUrl === oldUrl) {
+          slot.runAnimUrl = newUrl;
+          touched = true;
+        }
+        if (slot.attackAnimUrl === oldUrl) {
+          slot.attackAnimUrl = newUrl;
+          touched = true;
+        }
+        if (touched) updatedSlots += 1;
+      }
+    }
+
+    let finalEnvelope = currentEnv;
+    if (updatedSlots > 0) {
+      finalEnvelope = await saveSystemConfig(
+        c.env.DB,
+        nextConfig,
+        c.get('adminActor'),
+        'update',
+        `Nén tối ưu GLB "${newMeta.name}" (${updatedSlots} slot tự động cập nhật)`
+      );
+    }
+
+    // Delete the old bloated asset only AFTER new asset is verified and config rebound
+    await deleteModelAsset(c.env.DB, oldId);
+
+    return c.json({
+      ok: true,
+      oldAssetId: oldId,
+      newAssetId,
+      oldUrl,
+      newUrl,
+      updatedSlots,
+      envelope: finalEnvelope,
+    });
   });
 
   app.delete('/admin/assets/:id', async (c) => {

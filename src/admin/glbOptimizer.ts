@@ -1,3 +1,7 @@
+import { Document, Primitive, Texture, WebIO } from '@gltf-transform/core';
+import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
+import { dedup, meshopt, prune, quantize, resample, simplify, weld } from '@gltf-transform/functions';
+import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import { ModelSlotCategory } from '../../shared/modelSlots';
 
 export type GlbCompressionPreset = 'auto' | 'mobile_512' | 'balanced_1024' | 'high_2048' | 'original';
@@ -16,170 +20,133 @@ export interface GlbOptimizeResult {
   savedPct: number;
   texturesTotal: number;
   texturesOptimized: number;
+  trianglesBefore: number;
+  trianglesAfter: number;
+  meshoptApplied: boolean;
   maxTextureSizeUsed: number | null;
   skippedReason?: string;
 }
 
-const GLB_MAGIC = 0x46546c67; // 'glTF'
-const CHUNK_JSON = 0x4e4f534a; // 'JSON'
-const CHUNK_BIN = 0x004e4942; // 'BIN\0'
-
-interface GltfBufferView {
-  buffer?: number;
-  byteOffset?: number;
-  byteLength: number;
-  byteStride?: number;
-  target?: number;
+interface CompressionProfile {
+  maxSize: number;
+  colorQuality: number;
+  normalQuality: number;
+  targetTriangles: number;
+  simplifyError: number;
 }
 
-interface GltfImage {
-  bufferView?: number;
-  mimeType?: string;
-  uri?: string;
-  name?: string;
-}
-
-interface GltfTexture {
-  source?: number;
-  sampler?: number;
-  extensions?: Record<string, { source?: number } | undefined>;
-}
-
-interface GltfMaterial {
-  normalTexture?: { index?: number };
-  pbrMetallicRoughness?: {
-    baseColorTexture?: { index?: number };
-    metallicRoughnessTexture?: { index?: number };
-  };
-}
-
-interface GltfJson {
-  asset?: { version?: string };
-  buffers?: Array<{ byteLength: number; uri?: string }>;
-  bufferViews?: GltfBufferView[];
-  accessors?: Array<{
-    bufferView?: number;
-    sparse?: {
-      indices?: { bufferView?: number };
-      values?: { bufferView?: number };
-    };
-  }>;
-  images?: GltfImage[];
-  textures?: GltfTexture[];
-  materials?: GltfMaterial[];
-  extensionsUsed?: string[];
-  extensionsRequired?: string[];
-  [key: string]: unknown;
-}
-
-export interface ParsedGlb {
-  json: GltfJson;
-  bin: Uint8Array;
-}
-
-export function resolveMaxTextureSize(
+export function resolveCompressionProfile(
   preset: GlbCompressionPreset,
   category?: ModelSlotCategory
-): { maxSize: number; colorQuality: number; normalQuality: number } | null {
+): CompressionProfile | null {
   if (preset === 'original') return null;
+
   if (preset === 'mobile_512') {
-    return { maxSize: 512, colorQuality: 0.78, normalQuality: 0.88 };
+    const targetTriangles =
+      category === 'prop' ? 5000 : category === 'enemy' ? 8000 : 12000;
+    return {
+      maxSize: 512,
+      colorQuality: 0.76,
+      normalQuality: 0.86,
+      targetTriangles,
+      simplifyError: 0.025,
+    };
   }
+
   if (preset === 'balanced_1024') {
-    return { maxSize: 1024, colorQuality: 0.84, normalQuality: 0.91 };
+    const targetTriangles =
+      category === 'prop' ? 12000 : category === 'enemy' ? 18000 : 28000;
+    return {
+      maxSize: 1024,
+      colorQuality: 0.82,
+      normalQuality: 0.9,
+      targetTriangles,
+      simplifyError: 0.015,
+    };
   }
+
   if (preset === 'high_2048') {
-    return { maxSize: 2048, colorQuality: 0.88, normalQuality: 0.93 };
+    const targetTriangles =
+      category === 'prop' ? 22000 : category === 'enemy' ? 35000 : 55000;
+    return {
+      maxSize: 2048,
+      colorQuality: 0.86,
+      normalQuality: 0.92,
+      targetTriangles,
+      simplifyError: 0.008,
+    };
   }
-  // 'auto': smart resolution per 3D category
+
+  // 'auto': smart resolution & polygon budget per 3D category
   if (category === 'prop') {
-    return { maxSize: 512, colorQuality: 0.8, normalQuality: 0.88 };
+    return {
+      maxSize: 512,
+      colorQuality: 0.78,
+      normalQuality: 0.88,
+      targetTriangles: 9000,
+      simplifyError: 0.02,
+    };
   }
   if (category === 'enemy') {
-    return { maxSize: 768, colorQuality: 0.82, normalQuality: 0.9 };
+    return {
+      maxSize: 768,
+      colorQuality: 0.8,
+      normalQuality: 0.89,
+      targetTriangles: 14000,
+      simplifyError: 0.018,
+    };
   }
-  // character & npc get crisp 1024px textures
-  return { maxSize: 1024, colorQuality: 0.85, normalQuality: 0.92 };
-}
-
-export function parseGlbBinary(buffer: ArrayBuffer): ParsedGlb | null {
-  if (buffer.byteLength < 20) return null;
-  const view = new DataView(buffer);
-  const magic = view.getUint32(0, true);
-  const version = view.getUint32(4, true);
-  const totalLen = view.getUint32(8, true);
-
-  if (magic !== GLB_MAGIC || version !== 2 || totalLen > buffer.byteLength) {
-    return null;
-  }
-
-  let offset = 12;
-  let jsonText: string | null = null;
-  let binChunk: Uint8Array | null = null;
-
-  while (offset + 8 <= totalLen) {
-    const chunkLen = view.getUint32(offset, true);
-    const chunkType = view.getUint32(offset + 4, true);
-    const chunkDataStart = offset + 8;
-    const chunkDataEnd = chunkDataStart + chunkLen;
-    if (chunkDataEnd > totalLen) break;
-
-    if (chunkType === CHUNK_JSON && jsonText === null) {
-      const bytes = new Uint8Array(buffer, chunkDataStart, chunkLen);
-      jsonText = new TextDecoder('utf-8').decode(bytes);
-    } else if (chunkType === CHUNK_BIN && binChunk === null) {
-      binChunk = new Uint8Array(buffer, chunkDataStart, chunkLen);
-    }
-    offset = chunkDataEnd;
-  }
-
-  if (!jsonText) return null;
-  const json = JSON.parse(jsonText) as GltfJson;
+  // character & npc get crisp 1024px textures & smooth rigged silhouette
   return {
-    json,
-    bin: binChunk ?? new Uint8Array(0),
+    maxSize: 1024,
+    colorQuality: 0.83,
+    normalQuality: 0.91,
+    targetTriangles: 22000,
+    simplifyError: 0.015,
   };
 }
 
-export function buildGlbBinary(json: GltfJson, binBytes: Uint8Array): Uint8Array {
-  const jsonRaw = new TextEncoder().encode(JSON.stringify(json));
-  const jsonPad = (4 - (jsonRaw.byteLength % 4)) % 4;
-  const jsonChunkLen = jsonRaw.byteLength + jsonPad;
+let cachedWebIoPromise: Promise<WebIO> | null = null;
 
-  const hasBin = binBytes.byteLength > 0;
-  const binPad = hasBin ? (4 - (binBytes.byteLength % 4)) % 4 : 0;
-  const binChunkLen = hasBin ? binBytes.byteLength + binPad : 0;
-
-  const totalLen = 12 + 8 + jsonChunkLen + (hasBin ? 8 + binChunkLen : 0);
-  const out = new Uint8Array(totalLen);
-  const view = new DataView(out.buffer);
-
-  // Header
-  view.setUint32(0, GLB_MAGIC, true);
-  view.setUint32(4, 2, true);
-  view.setUint32(8, totalLen, true);
-
-  // JSON chunk
-  let pos = 12;
-  view.setUint32(pos, jsonChunkLen, true);
-  view.setUint32(pos + 4, CHUNK_JSON, true);
-  pos += 8;
-  out.set(jsonRaw, pos);
-  for (let i = 0; i < jsonPad; i++) {
-    out[pos + jsonRaw.byteLength + i] = 0x20; // ASCII space padding per glTF 2.0 spec
+async function getReadyWebIO(): Promise<WebIO> {
+  if (!cachedWebIoPromise) {
+    cachedWebIoPromise = (async () => {
+      await Promise.all([
+        MeshoptDecoder.ready,
+        MeshoptEncoder.ready,
+        MeshoptSimplifier.ready,
+      ]);
+      return new WebIO()
+        .registerExtensions(ALL_EXTENSIONS)
+        .registerDependencies({
+          'meshopt.decoder': MeshoptDecoder,
+          'meshopt.encoder': MeshoptEncoder,
+        });
+    })();
   }
-  pos += jsonChunkLen;
+  return cachedWebIoPromise;
+}
 
-  // BIN chunk
-  if (hasBin) {
-    view.setUint32(pos, binChunkLen, true);
-    view.setUint32(pos + 4, CHUNK_BIN, true);
-    pos += 8;
-    out.set(binBytes, pos);
-    // Remaining binPad bytes are already 0x00
+function countDocumentTriangles(doc: Document): number {
+  let total = 0;
+  for (const mesh of doc.getRoot().listMeshes()) {
+    for (const prim of mesh.listPrimitives()) {
+      // 4 = TRIANGLES, 5 = TRIANGLE_STRIP, 6 = TRIANGLE_FAN
+      const mode = prim.getMode();
+      if (mode !== Primitive.Mode.TRIANGLES && mode !== Primitive.Mode.TRIANGLE_STRIP && mode !== Primitive.Mode.TRIANGLE_FAN) {
+        continue;
+      }
+      const indices = prim.getIndices();
+      const pos = prim.getAttribute('POSITION');
+      const count = indices ? indices.getCount() : pos ? pos.getCount() : 0;
+      if (mode === Primitive.Mode.TRIANGLES) {
+        total += Math.floor(count / 3);
+      } else if (count >= 3) {
+        total += count - 2;
+      }
+    }
   }
-
-  return out;
+  return total;
 }
 
 function sniffImageMime(bytes: Uint8Array, fallback?: string): string {
@@ -257,17 +224,47 @@ async function decodeImageToDrawable(
 
 function hasMeaningfulAlpha(ctx: CanvasRenderingContext2D, w: number, h: number): boolean {
   const data = ctx.getImageData(0, 0, w, h).data;
-  // Sample alpha channel (step by 4 pixels = 16 bytes for fast scan on large maps)
   const stride = w * h > 512 * 512 ? 16 : 4;
   for (let i = 3; i < data.length; i += stride) {
-    if (data[i] < 248) return true;
+    if (data[i] < 245) return true;
   }
   return false;
 }
 
-async function compressTextureBytes(
+type TextureRole = 'alpha_color' | 'normal' | 'pbr_data' | 'opaque_color';
+
+function classifyDocumentTextures(doc: Document): Map<Texture, TextureRole> {
+  const roles = new Map<Texture, TextureRole>();
+  for (const mat of doc.getRoot().listMaterials()) {
+    const alphaMode = mat.getAlphaMode();
+    const baseTex = mat.getBaseColorTexture();
+    if (baseTex) {
+      if (alphaMode === 'BLEND' || alphaMode === 'MASK') {
+        roles.set(baseTex, 'alpha_color');
+      } else if (!roles.has(baseTex)) {
+        roles.set(baseTex, 'opaque_color');
+      }
+    }
+    const normalTex = mat.getNormalTexture();
+    if (normalTex && roles.get(normalTex) !== 'alpha_color') {
+      roles.set(normalTex, 'normal');
+    }
+    const mrTex = mat.getMetallicRoughnessTexture();
+    if (mrTex && roles.get(mrTex) !== 'alpha_color') {
+      roles.set(mrTex, 'pbr_data');
+    }
+    const occTex = mat.getOcclusionTexture();
+    if (occTex && roles.get(occTex) !== 'alpha_color') {
+      roles.set(occTex, 'pbr_data');
+    }
+  }
+  return roles;
+}
+
+async function compressSingleTexture(
   rawBytes: Uint8Array,
   originalMime: string,
+  role: TextureRole,
   maxSize: number,
   quality: number
 ): Promise<{ bytes: Uint8Array; mimeType: string; changed: boolean }> {
@@ -287,31 +284,43 @@ async function compressTextureBytes(
     const dstW = Math.max(4, Math.round(srcW * scale));
     const dstH = Math.max(4, Math.round(srcH * scale));
 
-    // Skip tiny images that are already JPEG and smaller than 24KB
-    if (scale === 1 && mime === 'image/jpeg' && rawBytes.byteLength <= 24 * 1024) {
+    // Skip already-compact JPEG images that don't need downscaling
+    if (scale === 1 && mime === 'image/jpeg' && rawBytes.byteLength <= 32 * 1024) {
       return { bytes: rawBytes, mimeType: mime, changed: false };
     }
 
     const canvas = document.createElement('canvas');
     canvas.width = dstW;
     canvas.height = dstH;
-    const ctx = canvas.getContext('2d', { willReadFrequently: mime !== 'image/jpeg' });
+    const ctx = canvas.getContext('2d', { willReadFrequently: role === 'alpha_color' });
     if (!ctx) {
       return { bytes: rawBytes, mimeType: mime, changed: false };
     }
 
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.clearRect(0, 0, dstW, dstH);
-    ctx.drawImage(decoded.source, 0, 0, dstW, dstH);
 
-    // Opaque PBR maps (99% of Tripo models) -> JPEG with zero glTF extension dependencies!
-    // Transparent maps (alpha cutouts / foliage) -> resized PNG.
-    const needsAlpha = mime !== 'image/jpeg' && hasMeaningfulAlpha(ctx, dstW, dstH);
-    const targetMime = needsAlpha ? 'image/png' : 'image/jpeg';
-    const encoded = await canvasToBytes(canvas, targetMime, needsAlpha ? undefined : quality);
+    // Only materials explicitly using alphaMode BLEND or MASK actually need an alpha channel.
+    // Tripo3D opaque models often ship RGBA PNGs with transparent UV gutters — filling a clean
+    // neutral backdrop lets us convert them safely to compact JPEG (cutting 10–25 MB PNGs down to ~150 KB).
+    let keepAlpha = false;
+    if (role === 'alpha_color' && mime !== 'image/jpeg') {
+      ctx.clearRect(0, 0, dstW, dstH);
+      ctx.drawImage(decoded.source, 0, 0, dstW, dstH);
+      keepAlpha = hasMeaningfulAlpha(ctx, dstW, dstH);
+    }
 
-    if (!encoded || encoded.byteLength >= rawBytes.byteLength * 0.96) {
+    if (!keepAlpha) {
+      ctx.fillStyle =
+        role === 'normal' ? '#8080ff' : role === 'pbr_data' ? '#ffffff' : '#1e242c';
+      ctx.fillRect(0, 0, dstW, dstH);
+      ctx.drawImage(decoded.source, 0, 0, dstW, dstH);
+    }
+
+    const targetMime = keepAlpha ? 'image/png' : 'image/jpeg';
+    const encoded = await canvasToBytes(canvas, targetMime, keepAlpha ? undefined : quality);
+
+    if (!encoded || encoded.byteLength >= rawBytes.byteLength * 0.97) {
       return { bytes: rawBytes, mimeType: mime, changed: false };
     }
 
@@ -327,252 +336,177 @@ async function compressTextureBytes(
   }
 }
 
-function collectNormalMapImageIndices(json: GltfJson): Set<number> {
-  const normalImgSet = new Set<number>();
-  const textures = json.textures ?? [];
-  for (const mat of json.materials ?? []) {
-    const texIdx = mat.normalTexture?.index;
-    if (typeof texIdx !== 'number') continue;
-    const tex = textures[texIdx];
-    if (!tex) continue;
-    if (typeof tex.source === 'number') {
-      normalImgSet.add(tex.source);
-    }
-    const webpSrc = tex.extensions?.EXT_texture_webp?.source;
-    if (typeof webpSrc === 'number') {
-      normalImgSet.add(webpSrc);
-    }
-  }
-  return normalImgSet;
-}
-
 /**
- * Pure browser-side GLB texture compressor.
- * Downscales & re-encodes embedded 2K/4K PNG PBR textures into compact 512px–1024px JPEG/PNG
- * while preserving 100% of meshes, skeletons, weights, and animation clips intact.
+ * Full browser-side GLB optimizer:
+ * 1. Downscales & converts PBR textures (fixes Tripo3D RGBA PNG gutter bloat -> JPEG)
+ * 2. Deduplicates & prunes unused resources + resamples redundant animation keyframes
+ * 3. Welds & simplifies ultra-high-poly meshes (e.g. 500k tris -> 14k–22k tris via MeshoptSimplifier WASM)
+ * 4. Applies KHR_mesh_quantization + EXT_meshopt_compression (70–95% total size reduction)
+ * Preserves skeletons, rigs, UVs, and all animation clips.
  */
-export async function optimizeGlbFile(
-  file: File,
+export async function optimizeGlbArrayBuffer(
+  arrayBuffer: ArrayBuffer,
+  fileName: string,
   options: GlbOptimizeOptions
 ): Promise<GlbOptimizeResult> {
-  const originalBytes = file.size;
-  const profile = resolveMaxTextureSize(options.preset, options.category);
+  const originalBytes = arrayBuffer.byteLength;
+  const makeOriginalFile = () => {
+    const copy = new Uint8Array(originalBytes);
+    copy.set(new Uint8Array(arrayBuffer));
+    return new File([copy], fileName, {
+      type: 'model/gltf-binary',
+      lastModified: Date.now(),
+    });
+  };
 
+  const profile = resolveCompressionProfile(options.preset, options.category);
   if (!profile) {
     return {
-      file,
+      file: makeOriginalFile(),
       originalBytes,
       optimizedBytes: originalBytes,
       savedBytes: 0,
       savedPct: 0,
       texturesTotal: 0,
       texturesOptimized: 0,
+      trianglesBefore: 0,
+      trianglesAfter: 0,
+      meshoptApplied: false,
       maxTextureSizeUsed: null,
       skippedReason: 'Giữ nguyên file gốc',
     };
   }
 
-  options.onStage?.('Đang phân tích cấu trúc GLB...');
-  const arrayBuffer = await file.arrayBuffer();
-  const parsed = parseGlbBinary(arrayBuffer);
-  if (!parsed) {
+  options.onStage?.('Đang nạp bộ nén 3D (Meshopt WASM)...');
+  const io = await getReadyWebIO();
+
+  options.onStage?.('Đang đọc cấu trúc lưới & texture GLB...');
+  let doc: Document;
+  try {
+    doc = await io.readBinary(new Uint8Array(arrayBuffer));
+  } catch {
     return {
-      file,
+      file: makeOriginalFile(),
       originalBytes,
       optimizedBytes: originalBytes,
       savedBytes: 0,
       savedPct: 0,
       texturesTotal: 0,
       texturesOptimized: 0,
+      trianglesBefore: 0,
+      trianglesAfter: 0,
+      meshoptApplied: false,
       maxTextureSizeUsed: profile.maxSize,
-      skippedReason: 'File không phải GLB v2 chuẩn',
+      skippedReason: 'Không đọc được định dạng GLB này',
     };
   }
 
-  const { json, bin } = parsed;
-  const images = json.images ?? [];
-  const bufferViews = json.bufferViews ?? [];
-
-  if (images.length === 0 || bufferViews.length === 0 || bin.byteLength === 0) {
-    return {
-      file,
-      originalBytes,
-      optimizedBytes: originalBytes,
-      savedBytes: 0,
-      savedPct: 0,
-      texturesTotal: images.length,
-      texturesOptimized: 0,
-      maxTextureSizeUsed: profile.maxSize,
-      skippedReason: 'Không có texture nhúng để nén',
-    };
-  }
-
-  // Never modify bufferViews that are referenced by any mesh/animation accessor
-  const protectedBufferViews = new Set<number>();
-  for (const acc of json.accessors ?? []) {
-    if (typeof acc.bufferView === 'number') protectedBufferViews.add(acc.bufferView);
-    if (typeof acc.sparse?.indices?.bufferView === 'number') {
-      protectedBufferViews.add(acc.sparse.indices.bufferView);
-    }
-    if (typeof acc.sparse?.values?.bufferView === 'number') {
-      protectedBufferViews.add(acc.sparse.values.bufferView);
-    }
-  }
-
-  const normalImageIndices = collectNormalMapImageIndices(json);
-  const replacementByBv = new Map<number, { bytes: Uint8Array; mimeType: string }>();
-  const convertedImageIndices = new Set<number>();
-
+  const trianglesBefore = countDocumentTriangles(doc);
+  const textures = doc.getRoot().listTextures();
+  const textureRoles = classifyDocumentTextures(doc);
   let texturesOptimized = 0;
 
-  for (let i = 0; i < images.length; i++) {
-    const img = images[i];
-    const bvIdx = img.bufferView;
-    if (typeof bvIdx !== 'number' || protectedBufferViews.has(bvIdx)) continue;
-    const bv = bufferViews[bvIdx];
-    if (!bv || (bv.buffer ?? 0) !== 0) continue;
+  // Stage 1: Texture downscaling & smart JPEG/PNG encoding
+  for (let i = 0; i < textures.length; i++) {
+    const tex = textures[i];
+    const raw = tex.getImage();
+    if (!raw || raw.byteLength === 0) continue;
 
-    // If two images share the exact same bufferView, reuse already compressed result
-    if (replacementByBv.has(bvIdx)) {
-      const existing = replacementByBv.get(bvIdx)!;
-      img.mimeType = existing.mimeType;
-      convertedImageIndices.add(i);
-      continue;
-    }
+    options.onStage?.(
+      `Đang nén texture ${i + 1}/${textures.length} (${profile.maxSize}px)...`
+    );
 
-    const start = bv.byteOffset ?? 0;
-    const end = start + bv.byteLength;
-    if (start < 0 || end > bin.byteLength) continue;
-
-    options.onStage?.(`Đang nén texture ${i + 1}/${images.length} (${profile.maxSize}px)...`);
-
-    const rawSlice = bin.subarray(start, end);
-    const isNormal = normalImageIndices.has(i);
-    const quality = isNormal ? profile.normalQuality : profile.colorQuality;
-
-    const compressed = await compressTextureBytes(
-      rawSlice,
-      img.mimeType ?? '',
+    const role = textureRoles.get(tex) ?? 'opaque_color';
+    const quality = role === 'normal' || role === 'pbr_data' ? profile.normalQuality : profile.colorQuality;
+    const compressed = await compressSingleTexture(
+      raw,
+      tex.getMimeType(),
+      role,
       profile.maxSize,
       quality
     );
-
     if (compressed.changed) {
-      replacementByBv.set(bvIdx, {
-        bytes: compressed.bytes,
-        mimeType: compressed.mimeType,
-      });
-      img.mimeType = compressed.mimeType;
-      convertedImageIndices.add(i);
+      tex.setImage(compressed.bytes);
+      tex.setMimeType(compressed.mimeType);
       texturesOptimized += 1;
     }
   }
 
-  if (texturesOptimized === 0) {
+  // Stage 2: Clean duplicates, unused buffers, and dense redundant animation keyframes
+  options.onStage?.('Đang dọn dữ liệu thừa & tối ưu hoạt ảnh...');
+  try {
+    await doc.transform(dedup(), prune(), resample());
+  } catch {
+    // Continue even if optional cleanup step encounters unusual node data
+  }
+
+  // Stage 3: Weld & Simplify ultra-high-poly Tripo meshes while keeping rigs & UVs
+  if (trianglesBefore > profile.targetTriangles) {
+    const ratio = Math.max(0.03, Math.min(0.95, profile.targetTriangles / trianglesBefore));
+    options.onStage?.(
+      `Đang giảm đa giác (${trianglesBefore.toLocaleString('en-US')} → ~${profile.targetTriangles.toLocaleString('en-US')} mặt)...`
+    );
+    try {
+      await doc.transform(
+        weld(),
+        simplify({
+          simplifier: MeshoptSimplifier,
+          ratio,
+          error: profile.simplifyError,
+          lockBorder: false,
+        }),
+        prune()
+      );
+    } catch {
+      // If weld/simplify fails on an exotic non-manifold mesh, keep geometry and still apply meshopt
+    }
+  }
+
+  const trianglesAfter = countDocumentTriangles(doc);
+
+  // Stage 4: Quantize + EXT_meshopt_compression (cuts vertex & animation buffers by 70–85%)
+  let meshoptApplied = false;
+  options.onStage?.('Đang nén lưới 3D & xương (Meshopt)...');
+  try {
+    await doc.transform(
+      meshopt({
+        encoder: MeshoptEncoder,
+        level: 'medium',
+      })
+    );
+    meshoptApplied = true;
+  } catch {
+    try {
+      await doc.transform(quantize());
+    } catch {
+      // Fallback gracefully if quantization is not applicable
+    }
+  }
+
+  // Stage 5: Write final GLB binary
+  options.onStage?.('Đang đóng gói file GLB nhẹ...');
+  const rebuiltBytes = await io.writeBinary(doc);
+
+  if (rebuiltBytes.byteLength >= originalBytes * 0.99) {
     return {
-      file,
+      file: makeOriginalFile(),
       originalBytes,
       optimizedBytes: originalBytes,
       savedBytes: 0,
       savedPct: 0,
-      texturesTotal: images.length,
-      texturesOptimized: 0,
+      texturesTotal: textures.length,
+      texturesOptimized,
+      trianglesBefore,
+      trianglesAfter,
+      meshoptApplied,
       maxTextureSizeUsed: profile.maxSize,
-      skippedReason: 'Texture đã ở mức tối ưu',
-    };
-  }
-
-  options.onStage?.('Đang đóng gói lại file GLB...');
-
-  // Clean up EXT_texture_webp pointers on textures whose source image was converted to JPEG/PNG
-  let anyWebpLeft = false;
-  for (const tex of json.textures ?? []) {
-    const webpExt = tex.extensions?.EXT_texture_webp;
-    if (webpExt && typeof webpExt.source === 'number') {
-      if (convertedImageIndices.has(webpExt.source)) {
-        tex.source = webpExt.source;
-        delete tex.extensions!.EXT_texture_webp;
-        if (Object.keys(tex.extensions!).length === 0) {
-          delete tex.extensions;
-        }
-      } else {
-        anyWebpLeft = true;
-      }
-    }
-  }
-  if (!anyWebpLeft) {
-    if (Array.isArray(json.extensionsUsed)) {
-      json.extensionsUsed = json.extensionsUsed.filter((e) => e !== 'EXT_texture_webp');
-      if (json.extensionsUsed.length === 0) delete json.extensionsUsed;
-    }
-    if (Array.isArray(json.extensionsRequired)) {
-      json.extensionsRequired = json.extensionsRequired.filter((e) => e !== 'EXT_texture_webp');
-      if (json.extensionsRequired.length === 0) delete json.extensionsRequired;
-    }
-  }
-
-  // Rebuild BIN buffer by copying every bufferView cleanly with 4-byte alignment
-  const chunks: Uint8Array[] = [];
-  let newBinOffset = 0;
-
-  for (let bvIdx = 0; bvIdx < bufferViews.length; bvIdx++) {
-    const bv = bufferViews[bvIdx];
-    if ((bv.buffer ?? 0) !== 0) continue;
-
-    // Align every bufferView to 4-byte boundary per glTF 2.0 spec
-    const pad = (4 - (newBinOffset % 4)) % 4;
-    if (pad > 0) {
-      chunks.push(new Uint8Array(pad));
-      newBinOffset += pad;
-    }
-
-    const replaced = replacementByBv.get(bvIdx);
-    let slice: Uint8Array;
-    if (replaced) {
-      slice = replaced.bytes;
-    } else {
-      const start = bv.byteOffset ?? 0;
-      const end = Math.min(bin.byteLength, start + bv.byteLength);
-      slice = bin.subarray(start, end);
-    }
-
-    bv.byteOffset = newBinOffset;
-    bv.byteLength = slice.byteLength;
-    chunks.push(slice);
-    newBinOffset += slice.byteLength;
-  }
-
-  const mergedBin = new Uint8Array(newBinOffset);
-  let writeCursor = 0;
-  for (const c of chunks) {
-    mergedBin.set(c, writeCursor);
-    writeCursor += c.byteLength;
-  }
-
-  if (json.buffers && json.buffers[0]) {
-    json.buffers[0].byteLength = mergedBin.byteLength;
-  }
-
-  const rebuiltBytes = buildGlbBinary(json, mergedBin);
-
-  // Safety check: only adopt optimized GLB if it is genuinely smaller than original
-  if (rebuiltBytes.byteLength >= originalBytes) {
-    return {
-      file,
-      originalBytes,
-      optimizedBytes: originalBytes,
-      savedBytes: 0,
-      savedPct: 0,
-      texturesTotal: images.length,
-      texturesOptimized: 0,
-      maxTextureSizeUsed: profile.maxSize,
-      skippedReason: 'File gốc đã gọn nhất',
+      skippedReason: 'File gốc đã gọn nhất ở mức nén này',
     };
   }
 
   const safeOut = new Uint8Array(rebuiltBytes.byteLength);
   safeOut.set(rebuiltBytes);
-  const optimizedFile = new File([safeOut], file.name, {
+  const optimizedFile = new File([safeOut], fileName, {
     type: 'model/gltf-binary',
     lastModified: Date.now(),
   });
@@ -586,8 +520,19 @@ export async function optimizeGlbFile(
     optimizedBytes: optimizedFile.size,
     savedBytes,
     savedPct,
-    texturesTotal: images.length,
+    texturesTotal: textures.length,
     texturesOptimized,
+    trianglesBefore,
+    trianglesAfter,
+    meshoptApplied,
     maxTextureSizeUsed: profile.maxSize,
   };
+}
+
+export async function optimizeGlbFile(
+  file: File,
+  options: GlbOptimizeOptions
+): Promise<GlbOptimizeResult> {
+  const arrayBuffer = await file.arrayBuffer();
+  return optimizeGlbArrayBuffer(arrayBuffer, file.name, options);
 }

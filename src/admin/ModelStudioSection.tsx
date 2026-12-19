@@ -26,14 +26,16 @@ import {
   ModelSlotId,
   StoredModelAssetSummary,
   SystemConfig,
+  SystemConfigEnvelope,
 } from '../../shared/systemConfig';
-import { isLikelyWebPageUrl, MotionState } from '../game/customModels';
+import { customModelRegistry, isLikelyWebPageUrl, MotionState } from '../game/customModels';
 import {
   deleteModelAssetApi,
   fetchModelAssets,
   fetchTripoStatus,
   importTripoTaskToLibrary,
   pollTripoTask,
+  replaceModelAssetApi,
   startTripoGenerate,
   startTripoRetarget,
   startTripoRig,
@@ -43,6 +45,7 @@ import {
 import {
   GlbCompressionPreset,
   GlbOptimizeResult,
+  optimizeGlbArrayBuffer,
   optimizeGlbFile,
 } from './glbOptimizer';
 import { ModelPreview3D, ModelPreviewMetrics } from './ModelPreview3D';
@@ -52,6 +55,7 @@ interface ModelStudioSectionProps {
   draft: SystemConfig;
   setDraft: React.Dispatch<React.SetStateAction<SystemConfig>>;
   onFeedback: (msg: { kind: 'success' | 'error'; text: string }) => void;
+  onEnvelopeSynced?: (env: SystemConfigEnvelope) => void;
 }
 
 const CATEGORY_TABS: { id: 'all' | ModelSlotCategory; label: string }[] = [
@@ -77,12 +81,14 @@ const TRIPO_PRESET_OPTIONS = [
 ];
 
 const COMPRESSION_PRESETS: { id: GlbCompressionPreset; label: string; hint: string }[] = [
-  { id: 'auto', label: 'Tự động (Khuyên dùng)', hint: 'Nhân vật 1024px · Quái 768px · Cây/Đá 512px' },
-  { id: 'mobile_512', label: 'Siêu nhẹ 512px', hint: 'Giảm 85–95% dung lượng, tối ưu điện thoại' },
-  { id: 'balanced_1024', label: 'Cân bằng 1024px', hint: 'Sắc nét cho nhân vật chính & Boss' },
-  { id: 'high_2048', label: 'Nét cao 2048px', hint: 'Giữ chi tiết cao, chuyển PNG → JPEG gọn' },
+  { id: 'auto', label: 'Tự động (Khuyên dùng)', hint: 'Nén lưới Meshopt + giảm đa giác + texture 512–1024px' },
+  { id: 'mobile_512', label: 'Siêu nhẹ 512px', hint: 'Giảm 90–97% dung lượng (5k–12k mặt + 512px), siêu mượt mobile' },
+  { id: 'balanced_1024', label: 'Cân bằng 1024px', hint: 'Giảm 85–95% dung lượng (12k–28k mặt + 1024px), sắc nét' },
+  { id: 'high_2048', label: 'Nét cao 2048px', hint: 'Giữ chi tiết cao (22k–55k mặt + 2048px) + nén Meshopt' },
   { id: 'original', label: 'Giữ gốc', hint: 'Không nén trước khi tải lên' },
 ];
+
+const HEAVY_ASSET_THRESHOLD_BYTES = 3 * 1024 * 1024;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -95,6 +101,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
   draft,
   setDraft,
   onFeedback,
+  onEnvelopeSynced,
 }) => {
   const [category, setCategory] = useState<'all' | ModelSlotCategory>('all');
   const [selectedSlotId, setSelectedSlotId] = useState<ModelSlotId>('player');
@@ -113,6 +120,10 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
   const [compressionPreset, setCompressionPreset] = useState<GlbCompressionPreset>('auto');
   const [compressStage, setCompressStage] = useState<string | null>(null);
   const [lastCompressResult, setLastCompressResult] = useState<GlbOptimizeResult | null>(null);
+  const [optimizingAssetId, setOptimizingAssetId] = useState<string | null>(null);
+  const [optimizingAssetStage, setOptimizingAssetStage] = useState<string>('');
+  const [batchOptimizing, setBatchOptimizing] = useState<boolean>(false);
+  const [batchStatusText, setBatchStatusText] = useState<string>('');
 
   // Tripo API state
   const [tripoConfigured, setTripoConfigured] = useState<boolean | null>(null);
@@ -248,9 +259,13 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
       } else {
         updateSlot({ [targetField]: saved.url });
       }
+      const polyNote =
+        optimized.trianglesBefore > 0 && optimized.trianglesAfter < optimized.trianglesBefore
+          ? ` (${optimized.trianglesBefore.toLocaleString('en-US')} → ${optimized.trianglesAfter.toLocaleString('en-US')} mặt)`
+          : '';
       const savingsSummary =
         optimized.savedPct > 0
-          ? `Đã nén ${formatBytes(optimized.originalBytes)} → ${formatBytes(optimized.optimizedBytes)} (-${optimized.savedPct}%) và tải lên thành công!`
+          ? `Đã nén ${formatBytes(optimized.originalBytes)} → ${formatBytes(optimized.optimizedBytes)} (-${optimized.savedPct}%)${polyNote} và tải lên thành công!`
           : `Đã tải lên "${saved.name}" (${formatBytes(saved.byteSize)}).`;
       onFeedback({
         kind: 'success',
@@ -265,6 +280,221 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
       setUploadingTarget(null);
       setCompressStage(null);
       setUploadProgress(0);
+    }
+  };
+
+  const inferCategoryForAsset = useCallback(
+    (assetUrl: string): ModelSlotCategory => {
+      const slots = draft.models3d?.slots ?? {};
+      for (const [id, cfg] of Object.entries(slots)) {
+        if (!cfg) continue;
+        if (
+          cfg.modelUrl === assetUrl ||
+          cfg.walkAnimUrl === assetUrl ||
+          cfg.runAnimUrl === assetUrl ||
+          cfg.attackAnimUrl === assetUrl
+        ) {
+          const meta = MODEL_SLOT_MAP[id as ModelSlotId];
+          if (meta) return meta.category;
+        }
+      }
+      return selectedMeta.category;
+    },
+    [draft.models3d, selectedMeta.category]
+  );
+
+  const rebindDraftAssetUrl = useCallback(
+    (oldUrl: string, newUrl: string) => {
+      setDraft((prev) => {
+        const nextSlots = { ...prev.models3d.slots };
+        let changed = false;
+        for (const key of Object.keys(nextSlots) as ModelSlotId[]) {
+          const s = nextSlots[key];
+          if (!s) continue;
+          if (
+            s.modelUrl === oldUrl ||
+            s.walkAnimUrl === oldUrl ||
+            s.runAnimUrl === oldUrl ||
+            s.attackAnimUrl === oldUrl
+          ) {
+            nextSlots[key] = {
+              ...s,
+              modelUrl: s.modelUrl === oldUrl ? newUrl : s.modelUrl,
+              walkAnimUrl: s.walkAnimUrl === oldUrl ? newUrl : s.walkAnimUrl,
+              runAnimUrl: s.runAnimUrl === oldUrl ? newUrl : s.runAnimUrl,
+              attackAnimUrl: s.attackAnimUrl === oldUrl ? newUrl : s.attackAnimUrl,
+            };
+            changed = true;
+          }
+        }
+        return changed ? { ...prev, models3d: { slots: nextSlots } } : prev;
+      });
+    },
+    [setDraft]
+  );
+
+  const optimizeExistingAsset = useCallback(
+    async (
+      asset: StoredModelAssetSummary,
+      silent = false
+    ): Promise<{ saved: boolean; originalBytes: number; newBytes: number; savedPct: number }> => {
+      const effectivePreset: GlbCompressionPreset =
+        compressionPreset === 'original' ? 'auto' : compressionPreset;
+      const targetCategory = inferCategoryForAsset(asset.url);
+
+      setOptimizingAssetId(asset.id);
+      setOptimizingAssetStage(`Đang tải ${formatBytes(asset.byteSize)} từ D1...`);
+
+      try {
+        const res = await fetch(`${asset.url}?opt=${Date.now()}`, {
+          method: 'GET',
+          cache: 'no-store',
+        });
+        if (!res.ok) {
+          throw new Error(`Không tải được file "${asset.name}" từ máy chủ (HTTP ${res.status}).`);
+        }
+        const rawBuf = await res.arrayBuffer();
+
+        const optimized = await optimizeGlbArrayBuffer(rawBuf, asset.name, {
+          preset: effectivePreset,
+          category: targetCategory,
+          onStage: (st) => setOptimizingAssetStage(st),
+        });
+        setLastCompressResult(optimized);
+
+        if (optimized.savedBytes <= 0) {
+          if (!silent) {
+            onFeedback({
+              kind: 'success',
+              text: `"${asset.name}" (${formatBytes(asset.byteSize)}) đã ở mức gọn nhất cho chế độ nén đang chọn. Thử chọn "Siêu nhẹ 512px" để giảm thêm.`,
+            });
+          }
+          return {
+            saved: false,
+            originalBytes: asset.byteSize,
+            newBytes: asset.byteSize,
+            savedPct: 0,
+          };
+        }
+
+        setOptimizingAssetStage(
+          `Đang lưu bản nhẹ ${formatBytes(optimized.optimizedBytes)} lên D1...`
+        );
+        const uploaded = await uploadLocalModelAsset(
+          token,
+          optimized.file,
+          asset.name,
+          (pct) => {
+            setOptimizingAssetStage(
+              `Đang lưu bản nhẹ ${formatBytes(optimized.optimizedBytes)} (${pct}%)...`
+            );
+          }
+        );
+
+        setOptimizingAssetStage('Đang cập nhật slot & dọn file cũ...');
+        const replaced = await replaceModelAssetApi(token, asset.id, uploaded.id);
+
+        customModelRegistry.evictUrl(asset.url);
+        rebindDraftAssetUrl(asset.url, uploaded.url);
+        if (replaced.updatedSlots > 0) {
+          onEnvelopeSynced?.(replaced.envelope);
+        }
+
+        setAssets((prev) => [
+          uploaded,
+          ...prev.filter((a) => a.id !== asset.id && a.id !== uploaded.id),
+        ]);
+
+        if (!silent) {
+          const polyNote =
+            optimized.trianglesBefore > 0 && optimized.trianglesAfter < optimized.trianglesBefore
+              ? ` · Đa giác ${optimized.trianglesBefore.toLocaleString('en-US')} → ${optimized.trianglesAfter.toLocaleString('en-US')}`
+              : '';
+          const slotNote =
+            replaced.updatedSlots > 0
+              ? ` · Tự động cập nhật ${replaced.updatedSlots} slot trong game`
+              : '';
+          onFeedback({
+            kind: 'success',
+            text: `Đã làm nhẹ "${asset.name}": ${formatBytes(optimized.originalBytes)} → ${formatBytes(optimized.optimizedBytes)} (-${optimized.savedPct}%)${polyNote}${slotNote}!`,
+          });
+        }
+
+        return {
+          saved: true,
+          originalBytes: optimized.originalBytes,
+          newBytes: optimized.optimizedBytes,
+          savedPct: optimized.savedPct,
+        };
+      } catch (err) {
+        if (!silent) {
+          onFeedback({
+            kind: 'error',
+            text: err instanceof Error ? err.message : `Lỗi khi làm nhẹ "${asset.name}".`,
+          });
+        }
+        throw err;
+      } finally {
+        setOptimizingAssetId(null);
+        setOptimizingAssetStage('');
+      }
+    },
+    [
+      compressionPreset,
+      inferCategoryForAsset,
+      onEnvelopeSynced,
+      onFeedback,
+      rebindDraftAssetUrl,
+      token,
+    ]
+  );
+
+  const heavyAssets = useMemo(
+    () => assets.filter((a) => a.byteSize >= HEAVY_ASSET_THRESHOLD_BYTES),
+    [assets]
+  );
+
+  const activeSlotStoredAsset = useMemo(
+    () => assets.find((a) => a.url === slotConfig.modelUrl) ?? null,
+    [assets, slotConfig.modelUrl]
+  );
+
+  const handleBatchOptimizeHeavy = async () => {
+    const targets = [...heavyAssets];
+    if (targets.length === 0) return;
+    setBatchOptimizing(true);
+    let totalBefore = 0;
+    let totalAfter = 0;
+    let optimizedCount = 0;
+    let failedCount = 0;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const asset = targets[i];
+        setBatchStatusText(
+          `Đang nén ${i + 1}/${targets.length}: ${asset.name} (${formatBytes(asset.byteSize)})`
+        );
+        try {
+          const res = await optimizeExistingAsset(asset, true);
+          totalBefore += res.originalBytes;
+          totalAfter += res.newBytes;
+          if (res.saved) optimizedCount += 1;
+        } catch {
+          failedCount += 1;
+        }
+      }
+      const savedBytes = Math.max(0, totalBefore - totalAfter);
+      const savedPct = totalBefore > 0 ? Math.round((savedBytes / totalBefore) * 100) : 0;
+      onFeedback({
+        kind: failedCount > 0 && optimizedCount === 0 ? 'error' : 'success',
+        text:
+          optimizedCount > 0
+            ? `Hoàn tất làm nhẹ ${optimizedCount}/${targets.length} file nặng: ${formatBytes(totalBefore)} → ${formatBytes(totalAfter)} (-${savedPct}%)${failedCount > 0 ? ` (${failedCount} lỗi)` : ''}!`
+            : `Không có file nào giảm thêm được ở mức nén hiện tại. Hãy thử chọn "Siêu nhẹ 512px".`,
+      });
+    } finally {
+      setBatchOptimizing(false);
+      setBatchStatusText('');
     }
   };
 
@@ -856,7 +1086,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <span className="flex items-center gap-1.5 font-semibold text-emerald-300">
                     <Minimize2 className="h-3.5 w-3.5" />
-                    Nén GLB trên trình duyệt (giữ nguyên xương &amp; hoạt ảnh):
+                    Nén GLB toàn diện trên trình duyệt (Meshopt + giảm đa giác + texture, giữ xương &amp; hoạt ảnh):
                   </span>
                   <span className="text-slate-400">
                     {COMPRESSION_PRESETS.find((p) => p.id === compressionPreset)?.hint}
@@ -867,7 +1097,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                     <button
                       key={p.id}
                       type="button"
-                      disabled={Boolean(uploadingTarget)}
+                      disabled={Boolean(uploadingTarget) || Boolean(optimizingAssetId) || batchOptimizing}
                       onClick={() => setCompressionPreset(p.id)}
                       className={`border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
                         compressionPreset === p.id
@@ -887,13 +1117,20 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                           Đã nén: {formatBytes(lastCompressResult.originalBytes)} →{' '}
                           {formatBytes(lastCompressResult.optimizedBytes)} (-{lastCompressResult.savedPct}%)
                         </span>
+                        {lastCompressResult.trianglesBefore > 0 && (
+                          <span className="text-sky-300">
+                            · {lastCompressResult.trianglesBefore.toLocaleString('en-US')} →{' '}
+                            {lastCompressResult.trianglesAfter.toLocaleString('en-US')} mặt
+                          </span>
+                        )}
                         <span className="text-slate-400">
-                          · {lastCompressResult.texturesOptimized}/{lastCompressResult.texturesTotal} texture tối ưu ({lastCompressResult.maxTextureSizeUsed}px)
+                          · {lastCompressResult.texturesOptimized}/{lastCompressResult.texturesTotal} texture ({lastCompressResult.maxTextureSizeUsed}px)
+                          {lastCompressResult.meshoptApplied ? ' · Meshopt' : ''}
                         </span>
                       </>
                     ) : (
                       <span className="text-slate-400">
-                        Lần tải gần nhất: {formatBytes(lastCompressResult.originalBytes)} ({lastCompressResult.skippedReason || 'Giữ nguyên'})
+                        Lần nén gần nhất: {formatBytes(lastCompressResult.originalBytes)} ({lastCompressResult.skippedReason || 'Giữ nguyên'})
                       </span>
                     )}
                   </div>
@@ -901,7 +1138,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
               </div>
 
               {/* Primary Model GLB */}
-              <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+              <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   type="text"
                   placeholder="Đường dẫn /api/assets/... hoặc https://.../model.glb"
@@ -912,8 +1149,22 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                       enabled: e.target.value.trim().length > 0 ? true : false,
                     })
                   }
-                  className="w-full border border-slate-700 bg-[#0B1117] px-3 py-2 font-mono text-xs text-white focus:border-amber-400 focus:outline-none"
+                  className="min-w-0 flex-1 border border-slate-700 bg-[#0B1117] px-3 py-2 font-mono text-xs text-white focus:border-amber-400 focus:outline-none"
                 />
+                {activeSlotStoredAsset && (
+                  <button
+                    type="button"
+                    disabled={Boolean(uploadingTarget) || Boolean(optimizingAssetId) || batchOptimizing}
+                    onClick={() => void optimizeExistingAsset(activeSlotStoredAsset)}
+                    className="flex items-center justify-center gap-1.5 whitespace-nowrap border border-amber-500/70 bg-amber-950/60 px-3 py-2 text-xs font-bold text-amber-200 hover:bg-amber-900/70 disabled:opacity-50 cursor-pointer"
+                    title="Nén trực tiếp file đang gắn cho slot này ngay trên trình duyệt, tự động cập nhật và xoá file nặng cũ"
+                  >
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    {optimizingAssetId === activeSlotStoredAsset.id
+                      ? optimizingAssetStage || 'Đang nén...'
+                      : `Làm nhẹ ngay (${formatBytes(activeSlotStoredAsset.byteSize)})`}
+                  </button>
+                )}
                 <label className="flex items-center justify-center gap-1.5 whitespace-nowrap border border-emerald-500/70 bg-emerald-950/60 px-3.5 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-900/70 cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
                   {uploadingTarget === 'modelUrl'
@@ -923,7 +1174,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                     type="file"
                     accept=".glb"
                     className="hidden"
-                    disabled={Boolean(uploadingTarget)}
+                    disabled={Boolean(uploadingTarget) || Boolean(optimizingAssetId) || batchOptimizing}
                     onChange={(e) => {
                       void handleLocalUpload(e.target.files?.[0] ?? null, 'modelUrl');
                       e.currentTarget.value = '';
@@ -1151,23 +1402,38 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
 
           {/* Stored D1 GLB Asset Library */}
           <section className="border border-slate-800 bg-[#111822] p-5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-white uppercase tracking-wide">
                   Thư viện file GLB đã lưu trong D1 ({assets.length})
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-400">
-                  Dùng lại bất kỳ mô hình nào đã tải lên để gắn nhanh cho nhiều slot khác nhau.
+                  Bấm <strong className="text-emerald-300">Làm nhẹ</strong> trên bất kỳ mô hình nào đã tải lên trước đây để nén trực tiếp (giảm đa giác + Meshopt + texture) và tự động thay thế không cần upload lại.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => void loadLibrary()}
-                disabled={loadingAssets}
-                className="border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
-              >
-                {loadingAssets ? 'Đang tải...' : 'Làm mới'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {heavyAssets.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={Boolean(uploadingTarget) || Boolean(optimizingAssetId) || batchOptimizing}
+                    onClick={() => void handleBatchOptimizeHeavy()}
+                    className="flex items-center gap-1.5 border border-emerald-500/70 bg-emerald-950/60 px-3 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-900/70 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    {batchOptimizing
+                      ? batchStatusText || 'Đang nén hàng loạt...'
+                      : `Làm nhẹ tất cả file > 3 MB (${heavyAssets.length})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void loadLibrary()}
+                  disabled={loadingAssets || batchOptimizing}
+                  className="border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  {loadingAssets ? 'Đang tải...' : 'Làm mới'}
+                </button>
+              </div>
             </div>
 
             {assets.length === 0 ? (
@@ -1178,13 +1444,16 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
               <div className="mt-3 divide-y divide-slate-800/80 border border-slate-800 bg-[#0B1117]">
                 {assets.map((asset) => {
                   const isAssignedHere = slotConfig.modelUrl === asset.url;
+                  const isHeavy = asset.byteSize >= HEAVY_ASSET_THRESHOLD_BYTES;
+                  const isOptimizingThis = optimizingAssetId === asset.id;
+                  const anyBusy = Boolean(uploadingTarget) || Boolean(optimizingAssetId) || batchOptimizing;
                   return (
                     <div
                       key={asset.id}
                       className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate font-semibold text-slate-100">{asset.name}</span>
                           <span
                             className={`px-1.5 py-0.5 font-mono text-[10px] font-bold ${
@@ -1195,16 +1464,45 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                           >
                             {asset.source === 'tripo' ? 'Tripo' : 'Local'}
                           </span>
-                          <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          <span
+                            className={`px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                              asset.byteSize >= 10 * 1024 * 1024
+                                ? 'border border-red-500/50 bg-red-950/60 text-red-300'
+                                : isHeavy
+                                ? 'border border-amber-500/50 bg-amber-950/50 text-amber-300'
+                                : 'text-emerald-300'
+                            }`}
+                          >
                             {formatBytes(asset.byteSize)}
                           </span>
                         </div>
-                        <div className="font-mono text-[10px] text-slate-500">{asset.url}</div>
+                        <div className="font-mono text-[10px] text-slate-500">
+                          {isOptimizingThis ? (
+                            <span className="text-emerald-300">{optimizingAssetStage}</span>
+                          ) : (
+                            asset.url
+                          )}
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
+                          disabled={anyBusy}
+                          onClick={() => void optimizeExistingAsset(asset)}
+                          className={`flex items-center gap-1 border px-2.5 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                            isHeavy
+                              ? 'border-emerald-400/80 bg-emerald-950/70 text-emerald-200 hover:bg-emerald-900/80'
+                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-400 hover:text-emerald-200'
+                          }`}
+                          title="Tải về trình duyệt, nén đa giác + Meshopt + texture và thay thế trực tiếp file này trong D1"
+                        >
+                          <Minimize2 className="h-3 w-3" />
+                          {isOptimizingThis ? 'Đang nén...' : 'Làm nhẹ'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={anyBusy}
                           onClick={() =>
                             updateSlot({
                               enabled: true,
@@ -1213,7 +1511,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                               tripoTaskId: asset.tripoTaskId ?? slotConfig.tripoTaskId,
                             })
                           }
-                          className={`flex items-center gap-1 border px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                          className={`flex items-center gap-1 border px-2.5 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
                             isAssignedHere
                               ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-300'
                               : 'border-amber-500/60 bg-amber-950/50 text-amber-200 hover:bg-amber-900/60'
@@ -1226,16 +1524,18 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                           <>
                             <button
                               type="button"
+                              disabled={anyBusy}
                               onClick={() => updateSlot({ walkAnimUrl: asset.url })}
-                              className="border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-sky-400 cursor-pointer"
+                              className="border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-sky-400 cursor-pointer disabled:opacity-50"
                               title="Dùng file này làm hành động Đi (Walk)"
                             >
                               +Walk
                             </button>
                             <button
                               type="button"
+                              disabled={anyBusy}
                               onClick={() => updateSlot({ runAnimUrl: asset.url })}
-                              className="border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-sky-400 cursor-pointer"
+                              className="border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-sky-400 cursor-pointer disabled:opacity-50"
                               title="Dùng file này làm hành động Chạy (Run)"
                             >
                               +Run
@@ -1244,8 +1544,9 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                         )}
                         <button
                           type="button"
+                          disabled={anyBusy}
                           onClick={() => void handleDeleteAsset(asset)}
-                          className="border border-red-900/70 bg-red-950/40 p-1.5 text-red-300 hover:bg-red-900/60 cursor-pointer"
+                          className="border border-red-900/70 bg-red-950/40 p-1.5 text-red-300 hover:bg-red-900/60 cursor-pointer disabled:opacity-50"
                           title="Xoá file khỏi D1"
                           aria-label="Xoá mô hình"
                         >

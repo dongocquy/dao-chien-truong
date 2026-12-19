@@ -311,6 +311,33 @@ export async function deleteModelAssetApi(token: string, assetId: string): Promi
   }
 }
 
+export interface ReplaceModelAssetResponse {
+  ok: boolean;
+  oldAssetId: string;
+  newAssetId: string;
+  oldUrl: string;
+  newUrl: string;
+  updatedSlots: number;
+  envelope: SystemConfigEnvelope;
+}
+
+export async function replaceModelAssetApi(
+  token: string,
+  oldAssetId: string,
+  newAssetId: string
+): Promise<ReplaceModelAssetResponse> {
+  const res = await fetch(`/api/admin/assets/${encodeURIComponent(oldAssetId)}/replace`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ newAssetId }),
+  });
+  const data = await parseJsonSafe<ReplaceModelAssetResponse>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Không thể thay thế mô hình cũ bằng bản đã nén.');
+  }
+  return data;
+}
+
 export async function fetchTripoStatus(token: string): Promise<{ configured: boolean }> {
   const res = await fetch('/api/admin/tripo/status', {
     method: 'GET',

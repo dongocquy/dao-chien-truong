@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { MODEL_SLOT_MAP, ModelSlotConfig, ModelSlotId } from '../../shared/systemConfig';
 import { getActiveSystemConfig } from './systemConfigStore';
@@ -175,6 +176,7 @@ class GlbAssetRegistry {
 
   constructor() {
     this.loader.setCrossOrigin('anonymous');
+    this.loader.setMeshoptDecoder(MeshoptDecoder);
   }
 
   public onAssetLoaded(listener: () => void): () => void {
@@ -199,6 +201,13 @@ class GlbAssetRegistry {
     } else {
       this.failed.clear();
     }
+  }
+
+  public evictUrl(url: string): void {
+    if (!url) return;
+    this.cache.delete(url);
+    this.pending.delete(url);
+    this.failed.delete(url);
   }
 
   public ensureLoaded(url: string): Promise<LoadedGlbTemplate | null> {

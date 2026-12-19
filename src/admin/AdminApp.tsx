@@ -1749,6 +1749,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
                   draft={draft}
                   setDraft={setDraft}
                   onFeedback={setFeedback}
+                  onEnvelopeSynced={setEnvelope}
                 />
               )}
 
