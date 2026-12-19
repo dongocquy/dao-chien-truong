@@ -82,17 +82,17 @@ function propKindToSlotId(kind: WorldProp['kind']): ModelSlotId | null {
   ) {
     return 'prop_rock';
   }
-  if (
-    kind === 'ruin_pillar' ||
-    kind === 'steel_pylon' ||
-    kind === 'tent_cmd' ||
-    kind === 'tent_forge' ||
-    kind === 'tent_med'
-  ) {
+  if (kind === 'tent_cmd' || kind === 'tent_forge' || kind === 'tent_med') {
     return 'prop_building';
   }
-  if (kind === 'wreck' || kind === 'stump') {
-    return 'prop_crate';
+  if (kind === 'ruin_pillar' || kind === 'steel_pylon') {
+    return 'prop_pillar';
+  }
+  if (kind === 'wreck') {
+    return 'prop_wreck';
+  }
+  if (kind === 'stump') {
+    return 'prop_stump';
   }
   if (kind === 'campfire' || kind === 'lamp' || kind === 'bush' || kind === 'flower_patch') {
     return null;
@@ -559,7 +559,11 @@ export class SceneRenderer3D {
       customModelRegistry.getSlotSignature('prop_tree'),
       customModelRegistry.getSlotSignature('prop_rock'),
       customModelRegistry.getSlotSignature('prop_building'),
+      customModelRegistry.getSlotSignature('prop_pillar'),
       customModelRegistry.getSlotSignature('prop_crate'),
+      customModelRegistry.getSlotSignature('prop_barricade'),
+      customModelRegistry.getSlotSignature('prop_wreck'),
+      customModelRegistry.getSlotSignature('prop_stump'),
       customModelRegistry.getSlotSignature('dungeon_portal'),
       customModelRegistry.getSlotSignature('dungeon_chest'),
     ].join('||');
@@ -998,7 +1002,13 @@ export class SceneRenderer3D {
       const oh = ob.height * WORLD_TO_3D;
 
       const customCoverSlot: ModelSlotId =
-        ob.kind === 'crate' || ob.kind === 'bunker_wall' ? 'prop_crate' : 'prop_rock';
+        ob.kind === 'crate'
+          ? 'prop_crate'
+          : ob.kind === 'bunker_wall'
+          ? 'prop_barricade'
+          : ob.kind === 'pillar'
+          ? 'prop_pillar'
+          : 'prop_rock';
       const customCover = customModelRegistry.tryCreateInstance(customCoverSlot);
       if (customCover) {
         customCover.root.position.set(ox, 0, oz);

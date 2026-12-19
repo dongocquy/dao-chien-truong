@@ -668,3 +668,38 @@ export async function deleteModelAsset(db: D1Database, id: string): Promise<bool
   const res = await db.prepare('DELETE FROM model_assets WHERE id = ?').bind(id).run();
   return (res.meta?.changes ?? 0) > 0;
 }
+
+export async function renameModelAsset(
+  db: D1Database,
+  id: string,
+  newName: string
+): Promise<StoredModelAssetSummary | null> {
+  await ensureSchema(db);
+  const cleanName = newName.trim().slice(0, 80);
+  if (!cleanName) return null;
+
+  const res = await db
+    .prepare('UPDATE model_assets SET name = ? WHERE id = ?')
+    .bind(cleanName, id)
+    .run();
+  if ((res.meta?.changes ?? 0) === 0) return null;
+
+  const row = await db
+    .prepare(
+      'SELECT id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by FROM model_assets WHERE id = ?'
+    )
+    .bind(id)
+    .first<ModelAssetRow>();
+  if (!row) return null;
+
+  return {
+    id: row.id,
+    name: row.name,
+    url: `/api/assets/${row.id}`,
+    source: row.source === 'tripo' ? 'tripo' : 'local',
+    byteSize: Number(row.byte_size) || 0,
+    tripoTaskId: row.tripo_task_id ?? null,
+    createdAt: row.created_at,
+    createdBy: row.created_by,
+  };
+}

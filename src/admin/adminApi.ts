@@ -338,6 +338,30 @@ export async function replaceModelAssetApi(
   return data;
 }
 
+export interface RenameModelAssetResponse {
+  ok: boolean;
+  asset: StoredModelAssetSummary;
+  updatedSlots: number;
+  envelope: SystemConfigEnvelope;
+}
+
+export async function renameModelAssetApi(
+  token: string,
+  assetId: string,
+  name: string
+): Promise<RenameModelAssetResponse> {
+  const res = await fetch(`/api/admin/assets/${encodeURIComponent(assetId)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify({ name }),
+  });
+  const data = await parseJsonSafe<RenameModelAssetResponse>(res);
+  if (!res.ok || !data.asset) {
+    throw new Error(data.error || 'Không thể đổi tên mô hình 3D.');
+  }
+  return data;
+}
+
 export async function fetchTripoStatus(token: string): Promise<{ configured: boolean }> {
   const res = await fetch('/api/admin/tripo/status', {
     method: 'GET',

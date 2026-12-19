@@ -28,6 +28,7 @@ import {
   MAX_MODEL_BYTES,
   MODEL_CHUNK_BYTES,
   MODEL_READ_BATCH_CHUNKS,
+  renameModelAsset,
   restoreConfigFromAudit,
   saveModelAsset,
   saveModelAssetChunk,
@@ -621,6 +622,58 @@ export function createApiApp() {
       newAssetId,
       oldUrl,
       newUrl,
+      updatedSlots,
+      envelope: finalEnvelope,
+    });
+  });
+
+  app.patch('/admin/assets/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) {
+      return c.json({ error: 'ID mô hình không hợp lệ.' }, 400);
+    }
+    let body: { name?: unknown } = {};
+    try {
+      body = (await c.req.json()) as { name?: unknown };
+    } catch {
+      return c.json({ error: 'Payload đổi tên không hợp lệ.' }, 400);
+    }
+    const cleanName = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+    if (!cleanName) {
+      return c.json({ error: 'Tên mô hình không được để trống.' }, 400);
+    }
+    const updatedAsset = await renameModelAsset(c.env.DB, id, cleanName);
+    if (!updatedAsset) {
+      return c.json({ error: 'Không tìm thấy mô hình cần đổi tên.' }, 404);
+    }
+
+    // Keep assetName synced in any saved slot using this model URL
+    const targetUrl = `/api/assets/${id}`;
+    const currentEnv = await getSystemConfigEnvelope(c.env.DB);
+    const nextConfig = JSON.parse(JSON.stringify(currentEnv.config)) as SystemConfig;
+    let updatedSlots = 0;
+    if (nextConfig.models3d?.slots) {
+      for (const slot of Object.values(nextConfig.models3d.slots)) {
+        if (slot && slot.modelUrl === targetUrl && slot.assetName !== updatedAsset.name) {
+          slot.assetName = updatedAsset.name;
+          updatedSlots += 1;
+        }
+      }
+    }
+    let finalEnvelope = currentEnv;
+    if (updatedSlots > 0) {
+      finalEnvelope = await saveSystemConfig(
+        c.env.DB,
+        nextConfig,
+        c.get('adminActor'),
+        'update',
+        `Đổi tên mô hình GLB thành "${updatedAsset.name}"`
+      );
+    }
+
+    return c.json({
+      ok: true,
+      asset: updatedAsset,
       updatedSlots,
       envelope: finalEnvelope,
     });

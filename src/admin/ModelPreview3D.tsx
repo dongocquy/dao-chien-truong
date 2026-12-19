@@ -192,6 +192,11 @@ function buildDefaultPreviewRig(slotId: ModelSlotId, shadowTex: THREE.Texture): 
       g.rotation.y = 0;
       return { root: g, update: () => {} };
     }
+    case 'prop_pillar': {
+      const g = buildWorldPropModel('ruin_pillar', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
     case 'prop_crate': {
       const g = new THREE.Group();
       const crateMat = new THREE.MeshStandardMaterial({
@@ -204,16 +209,56 @@ function buildDefaultPreviewRig(slotId: ModelSlotId, shadowTex: THREE.Texture): 
         roughness: 0.42,
         metalness: 0.35,
       });
-      const main = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.15, 1.35), crateMat);
-      main.position.y = 0.575;
+      const main = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.1, 1.2), crateMat);
+      main.position.y = 0.55;
       main.castShadow = true;
-      const lid = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.16, 1.42), crateMat);
-      lid.position.y = 1.18;
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.16, 0.18), trimMat);
-      stripe.position.set(0, 0.62, 0.62);
+      const lid = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.14, 1.28), crateMat);
+      lid.position.y = 1.14;
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.15, 0.16), trimMat);
+      stripe.position.set(0, 0.6, 0.56);
       const stripeB = stripe.clone();
-      stripeB.position.z = -0.62;
+      stripeB.position.z = -0.56;
       g.add(main, lid, stripe, stripeB);
+      return { root: g, update: () => {} };
+    }
+    case 'prop_barricade': {
+      const g = new THREE.Group();
+      const concreteMat = new THREE.MeshStandardMaterial({
+        color: 0x64748b,
+        roughness: 0.85,
+        metalness: 0.15,
+      });
+      const steelMat = new THREE.MeshStandardMaterial({
+        color: 0x334155,
+        roughness: 0.45,
+        metalness: 0.65,
+      });
+      const hazardMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        roughness: 0.45,
+        metalness: 0.25,
+      });
+      const base = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.36, 0.9), concreteMat);
+      base.position.y = 0.18;
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.92, 0.54), concreteMat);
+      wall.position.y = 0.8;
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.14, 0.58), hazardMat);
+      topBar.position.y = 1.26;
+      const braceL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.85, 0.78), steelMat);
+      braceL.position.set(-0.72, 0.5, 0);
+      const braceR = braceL.clone();
+      braceR.position.x = 0.72;
+      g.add(base, wall, topBar, braceL, braceR);
+      return { root: g, update: () => {} };
+    }
+    case 'prop_wreck': {
+      const g = buildWorldPropModel('wreck', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_stump': {
+      const g = buildWorldPropModel('stump', 1, shadowTex);
+      g.rotation.y = 0;
       return { root: g, update: () => {} };
     }
     case 'dungeon_portal': {
@@ -335,6 +380,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     let activeInstance: CustomModelInstance | null = null;
     let activeDefaultRig: DefaultPreviewRig | null = null;
     let activeKey = '';
+    let lastCameraFitKey = '';
     let rafId = 0;
     let lastTime = performance.now();
     let elapsed = 0;
@@ -401,10 +447,14 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           targetFootprint: meta?.defaultMaxFootprint ?? Math.max(dims.width, dims.depth),
           isDefaultPreview: true,
         });
-        fitCameraToSpan(
-          Math.max(dims.height, meta?.defaultTargetHeight ?? 1.8),
-          Math.max(dims.width, meta?.defaultMaxFootprint ?? 1.5)
-        );
+        const camFitKey = `default|${sId}`;
+        if (lastCameraFitKey !== camFitKey) {
+          lastCameraFitKey = camFitKey;
+          fitCameraToSpan(
+            Math.max(dims.height, meta?.defaultTargetHeight ?? 1.8),
+            Math.max(dims.width, meta?.defaultMaxFootprint ?? 1.5)
+          );
+        }
         return;
       }
 
@@ -470,10 +520,14 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
         isDefaultPreview: false,
       });
 
-      fitCameraToSpan(
-        Math.max(inst.normalizedSize.height, meta?.defaultTargetHeight ?? 1.8),
-        Math.max(inst.normalizedSize.width, meta?.defaultMaxFootprint ?? 1.5)
-      );
+      const camFitKey = `glb|${sId}|${previewCfg.modelUrl}`;
+      if (lastCameraFitKey !== camFitKey) {
+        lastCameraFitKey = camFitKey;
+        fitCameraToSpan(
+          Math.max(inst.normalizedSize.height, meta?.defaultTargetHeight ?? 1.8),
+          Math.max(inst.normalizedSize.width, meta?.defaultMaxFootprint ?? 1.5)
+        );
+      }
     };
 
     const unsubLoaded = customModelRegistry.onAssetLoaded(() => {

@@ -20,7 +20,11 @@ export type ModelSlotId =
   | 'prop_tree'
   | 'prop_rock'
   | 'prop_building'
+  | 'prop_pillar'
   | 'prop_crate'
+  | 'prop_barricade'
+  | 'prop_wreck'
+  | 'prop_stump'
   | 'dungeon_portal'
   | 'dungeon_chest';
 
@@ -297,26 +301,74 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
   {
     id: 'prop_building',
     category: 'prop',
-    label: 'Vật Thể: Công Trình & Lều Trại',
-    description: 'Lều chỉ huy, chòi gác, di tích cổ và công trình trên bản đồ',
-    defaultTargetHeight: 3.4,
-    defaultMaxFootprint: 4.2,
+    label: 'Vật Thể: Lều Trại & Công Trình Căn Cứ',
+    description: '3 lều chỉ huy, xưởng rèn và trạm quân y tại Căn Cứ Địa Cầu',
+    defaultTargetHeight: 3.2,
+    defaultMaxFootprint: 4.0,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
-      'Tactical sci-fi military outpost bunker watchtower with sandbags and radar dish, game environment 3D building',
+      'Stylized sci-fi military command tent outpost with reinforced metal frame, sloped tactical roof, front entrance canopy with glowing sign, clean game 3D asset',
+  },
+  {
+    id: 'prop_pillar',
+    category: 'prop',
+    label: 'Vật Thể: Trụ Di Tích & Cột Thép',
+    description: 'Trụ đá cổ sa mạc và cột năng lượng thép ngoài bản đồ',
+    defaultTargetHeight: 2.8,
+    defaultMaxFootprint: 1.4,
+    supportsRig: false,
+    defaultRigType: 'biped',
+    suggestedPrompt:
+      'Stylized ancient weathered stone ruin pillar column with metallic sci-fi beacon ring at top, clean game environment 3D prop',
   },
   {
     id: 'prop_crate',
     category: 'prop',
-    label: 'Vật Thể: Thùng Tiếp Tế & Vật Cản',
-    description: 'Thùng hàng quân sự và lô cốt thấp làm điểm nấp bắn súng TPS',
-    defaultTargetHeight: 1.35,
-    defaultMaxFootprint: 1.65,
+    label: 'Vật Thể: Thùng Tiếp Tế (Supply Crate)',
+    description: 'Thùng hàng quân sự tiếp tế xuất hiện trong cứ điểm và Bí Cảnh',
+    defaultTargetHeight: 1.25,
+    defaultMaxFootprint: 1.5,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
-      'Heavy sci-fi military armored supply crate with hazard stripes and metal latches, game cover 3D prop',
+      'Heavy sci-fi military armored supply crate box with yellow hazard stripes and metal latches, clean game 3D prop',
+  },
+  {
+    id: 'prop_barricade',
+    category: 'prop',
+    label: 'Vật Thể: Vật Cản & Lô Cốt Chắn Đạn',
+    description: 'Tường chắn bê tông, bao cát và lô cốt thấp làm chỗ nấp bắn súng trong Bí Cảnh',
+    defaultTargetHeight: 1.35,
+    defaultMaxFootprint: 2.4,
+    supportsRig: false,
+    defaultRigType: 'biped',
+    suggestedPrompt:
+      'Tactical sci-fi low concrete military barricade wall with sandbags and steel reinforcements for shooter cover, clean game 3D prop',
+  },
+  {
+    id: 'prop_wreck',
+    category: 'prop',
+    label: 'Vật Thể: Xác Xe & Phế Tích Chiến Trường',
+    description: 'Xác xe bọc thép, cơ giáp hư hại nằm rải rác trên chiến trường',
+    defaultTargetHeight: 1.45,
+    defaultMaxFootprint: 2.6,
+    supportsRig: false,
+    defaultRigType: 'biped',
+    suggestedPrompt:
+      'Destroyed rusted military armored jeep wreck with broken chassis and battle damage, stylized game environment 3D prop',
+  },
+  {
+    id: 'prop_stump',
+    category: 'prop',
+    label: 'Vật Thể: Gốc Cây Cưa (Tree Stump)',
+    description: 'Gốc cây chặt nằm tự nhiên trong khu rừng xanh và vùng tuyết',
+    defaultTargetHeight: 0.75,
+    defaultMaxFootprint: 1.1,
+    supportsRig: false,
+    defaultRigType: 'biped',
+    suggestedPrompt:
+      'Stylized weathered cut tree stump with bark roots and moss patches, clean low-poly game nature 3D prop',
   },
   {
     id: 'dungeon_portal',

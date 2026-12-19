@@ -2,13 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
   Box,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Cpu,
   Download,
   Footprints,
+  Link2,
   Minimize2,
+  Pencil,
   Play,
   RotateCcw,
   Ruler,
@@ -16,6 +19,7 @@ import {
   Trash2,
   Upload,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   createDefaultModelSlot,
@@ -35,6 +39,7 @@ import {
   fetchTripoStatus,
   importTripoTaskToLibrary,
   pollTripoTask,
+  renameModelAssetApi,
   replaceModelAssetApi,
   startTripoGenerate,
   startTripoRetarget,
@@ -59,11 +64,30 @@ interface ModelStudioSectionProps {
 }
 
 const CATEGORY_TABS: { id: 'all' | ModelSlotCategory; label: string }[] = [
-  { id: 'all', label: 'Tất cả (22)' },
+  { id: 'all', label: `Tất cả (${MODEL_SLOT_CATALOG.length})` },
   { id: 'character', label: 'Nhân vật & Đồng hành' },
   { id: 'npc', label: 'NPC Căn Cứ' },
   { id: 'enemy', label: 'Quái & Boss' },
   { id: 'prop', label: 'Cây, Đá & Vật thể' },
+];
+
+const SLOT_GROUPS_FOR_SELECT: { label: string; items: typeof MODEL_SLOT_CATALOG }[] = [
+  {
+    label: 'Nhân vật & Đồng hành',
+    items: MODEL_SLOT_CATALOG.filter((m) => m.category === 'character'),
+  },
+  {
+    label: 'NPC Căn Cứ',
+    items: MODEL_SLOT_CATALOG.filter((m) => m.category === 'npc'),
+  },
+  {
+    label: 'Quái & Boss',
+    items: MODEL_SLOT_CATALOG.filter((m) => m.category === 'enemy'),
+  },
+  {
+    label: 'Cây, Đá & Vật thể',
+    items: MODEL_SLOT_CATALOG.filter((m) => m.category === 'prop'),
+  },
 ];
 
 const MOTION_BUTTONS: { id: MotionState; label: string }[] = [
@@ -124,6 +148,11 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
   const [optimizingAssetStage, setOptimizingAssetStage] = useState<string>('');
   const [batchOptimizing, setBatchOptimizing] = useState<boolean>(false);
   const [batchStatusText, setBatchStatusText] = useState<string>('');
+  const [renamingAssetId, setRenamingAssetId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [renamingBusy, setRenamingBusy] = useState<boolean>(false);
+  const [assetAssignTarget, setAssetAssignTarget] = useState<Record<string, ModelSlotId>>({});
+  const editorTopRef = useRef<HTMLDivElement | null>(null);
 
   // Tripo API state
   const [tripoConfigured, setTripoConfigured] = useState<boolean | null>(null);
@@ -498,6 +527,106 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
     }
   };
 
+  const assignedSlotsByUrl = useMemo(() => {
+    const map = new Map<string, ModelSlotId[]>();
+    const slots = draft.models3d?.slots ?? {};
+    for (const meta of MODEL_SLOT_CATALOG) {
+      const cfg = slots[meta.id];
+      if (!cfg?.enabled || !cfg.modelUrl) continue;
+      const list = map.get(cfg.modelUrl) ?? [];
+      list.push(meta.id);
+      map.set(cfg.modelUrl, list);
+    }
+    return map;
+  }, [draft.models3d]);
+
+  const handleAssignAssetToSpecificSlot = (
+    asset: StoredModelAssetSummary,
+    targetSlotId: ModelSlotId
+  ) => {
+    const targetMeta = MODEL_SLOT_MAP[targetSlotId];
+    if (!targetMeta) return;
+    setDraft((prev) => {
+      const existing = prev.models3d.slots[targetSlotId] ?? createDefaultModelSlot(targetSlotId);
+      const isSameUrl = existing.modelUrl === asset.url;
+      return {
+        ...prev,
+        models3d: {
+          slots: {
+            ...prev.models3d.slots,
+            [targetSlotId]: {
+              ...existing,
+              enabled: true,
+              modelUrl: asset.url,
+              assetName: asset.name,
+              tripoTaskId: asset.tripoTaskId ?? existing.tripoTaskId,
+              targetHeight: isSameUrl ? existing.targetHeight : targetMeta.defaultTargetHeight,
+              scale: isSameUrl ? existing.scale : 1.0,
+              yOffset: isSameUrl ? existing.yOffset : 0,
+            },
+          },
+        },
+      };
+    });
+    setCategory('all');
+    setSelectedSlotId(targetSlotId);
+    setPreviewDefault(false);
+    editorTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    onFeedback({
+      kind: 'success',
+      text: `Đã gắn "${asset.name}" cho "${targetMeta.label}". Anh có thể kéo thanh kích thước phía trên rồi bấm "Lưu & Áp dụng"!`,
+    });
+  };
+
+  const handleStartRename = (asset: StoredModelAssetSummary) => {
+    setRenamingAssetId(asset.id);
+    setRenameDraft(asset.name);
+  };
+
+  const handleCommitRename = async (asset: StoredModelAssetSummary) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      onFeedback({ kind: 'error', text: 'Tên mô hình không được để trống.' });
+      return;
+    }
+    if (trimmed === asset.name) {
+      setRenamingAssetId(null);
+      return;
+    }
+    setRenamingBusy(true);
+    try {
+      const res = await renameModelAssetApi(token, asset.id, trimmed);
+      setAssets((prev) => prev.map((a) => (a.id === asset.id ? res.asset : a)));
+      setDraft((prev) => {
+        const nextSlots = { ...prev.models3d.slots };
+        let changed = false;
+        for (const key of Object.keys(nextSlots) as ModelSlotId[]) {
+          const s = nextSlots[key];
+          if (s && s.modelUrl === asset.url) {
+            nextSlots[key] = { ...s, assetName: res.asset.name };
+            changed = true;
+          }
+        }
+        return changed ? { ...prev, models3d: { slots: nextSlots } } : prev;
+      });
+      if (res.updatedSlots > 0) {
+        onEnvelopeSynced?.(res.envelope);
+      }
+      setRenamingAssetId(null);
+      onFeedback({
+        kind: 'success',
+        text: `Đã đổi tên mô hình thành "${res.asset.name}".`,
+      });
+    } catch (err) {
+      onFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Đổi tên mô hình thất bại.',
+      });
+    } finally {
+      setRenamingBusy(false);
+    }
+  };
+
   const handleDeleteAsset = async (asset: StoredModelAssetSummary) => {
     try {
       await deleteModelAssetApi(token, asset.id);
@@ -686,13 +815,13 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
               Kho Mô Hình 3D (Tripo3D API &amp; Upload GLB)
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              Thay thế toàn bộ 22 nhân vật, đồng hành, NPC, quái vật, Boss và cây cối/đá/cổng Bí Cảnh bằng file{' '}
+              Thay thế toàn bộ {MODEL_SLOT_CATALOG.length} nhân vật, đồng hành, NPC, quái vật, Boss và từng loại cây/đá/lều/thùng/vật cản/xác xe/gốc cây bằng file{' '}
               <span className="font-mono text-slate-200">.glb</span> từ máy tính hoặc sinh trực tiếp qua Tripo3D API v3.
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs">
             <span className="border border-slate-700 bg-[#0B1117] px-2.5 py-1 font-mono text-slate-300 tabular-nums">
-              Đang tuỳ chỉnh: <strong className="text-amber-300">{activeCustomCount}/22</strong>
+              Đang tuỳ chỉnh: <strong className="text-amber-300">{activeCustomCount}/{MODEL_SLOT_CATALOG.length}</strong>
             </span>
             <button
               type="button"
@@ -806,7 +935,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
         </div>
 
         {/* Right: Active Slot Inspector, Live 3D Turntable, Local Upload & Tripo API */}
-        <div className="space-y-5">
+        <div ref={editorTopRef} className="space-y-5">
           {/* Slot Header + 3D Turntable Preview */}
           <section className="border border-slate-800 bg-[#111822] p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -938,7 +1067,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
               <div className="space-y-3 border border-slate-800 bg-[#0B1117] p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                    Căn chỉnh kích thước &amp; hướng mặt
+                    Kéo chỉnh kích thước &amp; hướng mặt trực tiếp
                   </div>
                   <button
                     type="button"
@@ -947,6 +1076,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                         targetHeight: selectedMeta.defaultTargetHeight,
                         scale: 1.0,
                         yOffset: 0,
+                        rotationYDeg: 0,
                       })
                     }
                     className="flex items-center gap-1 whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-2 py-0.5 text-[10px] font-bold text-sky-200 hover:bg-sky-900/60 cursor-pointer"
@@ -957,61 +1087,130 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="text-xs text-slate-300">
-                    Chiều cao chuẩn (m)
+                {/* Live Drag Sliders for Size, Height, Y-Offset & Yaw */}
+                <div className="space-y-2.5">
+                  {/* Scale Slider (Primary Quick Resize) */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-amber-200">Tỉ lệ phóng to / thu nhỏ (Scale)</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={0.2}
+                          max={5}
+                          step={0.05}
+                          value={slotConfig.scale}
+                          onChange={(e) => updateSlot({ scale: Math.max(0.2, Math.min(5, Number(e.target.value) || 1)) })}
+                          className="w-16 border border-slate-700 bg-[#111822] px-1.5 py-0.5 text-right font-mono text-xs text-white tabular-nums"
+                        />
+                        <span className="font-mono text-[11px] text-slate-400">×</span>
+                      </div>
+                    </div>
                     <input
-                      type="number"
-                      min={0.3}
-                      max={14}
-                      step={0.1}
-                      value={slotConfig.targetHeight}
-                      onChange={(e) =>
-                        updateSlot({ targetHeight: Number(e.target.value) || selectedMeta.defaultTargetHeight })
-                      }
-                      className="mt-1 w-full border border-slate-700 bg-[#111822] px-2.5 py-1.5 font-mono text-xs text-white"
-                    />
-                  </label>
-                  <label className="text-xs text-slate-300">
-                    Tỉ lệ Scale
-                    <input
-                      type="number"
+                      type="range"
                       min={0.2}
-                      max={5}
+                      max={3.5}
                       step={0.05}
-                      value={slotConfig.scale}
-                      onChange={(e) => updateSlot({ scale: Number(e.target.value) || 1 })}
-                      className="mt-1 w-full border border-slate-700 bg-[#111822] px-2.5 py-1.5 font-mono text-xs text-white"
+                      value={Math.min(3.5, Math.max(0.2, slotConfig.scale))}
+                      onChange={(e) => updateSlot({ scale: Number(e.target.value) })}
+                      className="h-1.5 w-full cursor-pointer accent-amber-400"
                     />
-                  </label>
-                  <label className="text-xs text-slate-300">
-                    Độ cao chân Y (m)
+                    <div className="flex justify-between font-mono text-[10px] text-slate-500">
+                      <span>Nhỏ (0.2×)</span>
+                      <span>Chuẩn (1.0×)</span>
+                      <span>Lớn (3.5×)</span>
+                    </div>
+                  </div>
+
+                  {/* Target Height Slider */}
+                  <div className="space-y-1 border-t border-slate-800/70 pt-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-300">Chiều cao chuẩn (m)</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={0.3}
+                          max={14}
+                          step={0.05}
+                          value={slotConfig.targetHeight}
+                          onChange={(e) =>
+                            updateSlot({ targetHeight: Number(e.target.value) || selectedMeta.defaultTargetHeight })
+                          }
+                          className="w-16 border border-slate-700 bg-[#111822] px-1.5 py-0.5 text-right font-mono text-xs text-white tabular-nums"
+                        />
+                        <span className="font-mono text-[11px] text-slate-400">m</span>
+                      </div>
+                    </div>
                     <input
-                      type="number"
-                      min={-2.5}
-                      max={4}
+                      type="range"
+                      min={0.3}
+                      max={8}
                       step={0.05}
-                      value={slotConfig.yOffset}
-                      onChange={(e) => updateSlot({ yOffset: Number(e.target.value) || 0 })}
-                      className="mt-1 w-full border border-slate-700 bg-[#111822] px-2.5 py-1.5 font-mono text-xs text-white"
+                      value={Math.min(8, Math.max(0.3, slotConfig.targetHeight))}
+                      onChange={(e) => updateSlot({ targetHeight: Number(e.target.value) })}
+                      className="h-1.5 w-full cursor-pointer accent-sky-400"
                     />
-                  </label>
-                  <label className="text-xs text-slate-300">
-                    Xoay hướng mặt (°)
+                  </div>
+
+                  {/* Foot Y-Offset Slider */}
+                  <div className="space-y-1 border-t border-slate-800/70 pt-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-300">Độ cao chân Y (m)</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={-2.5}
+                          max={4}
+                          step={0.05}
+                          value={slotConfig.yOffset}
+                          onChange={(e) => updateSlot({ yOffset: Number(e.target.value) || 0 })}
+                          className="w-16 border border-slate-700 bg-[#111822] px-1.5 py-0.5 text-right font-mono text-xs text-white tabular-nums"
+                        />
+                        <span className="font-mono text-[11px] text-slate-400">m</span>
+                      </div>
+                    </div>
                     <input
-                      type="number"
+                      type="range"
+                      min={-1.5}
+                      max={2.5}
+                      step={0.05}
+                      value={Math.min(2.5, Math.max(-1.5, slotConfig.yOffset))}
+                      onChange={(e) => updateSlot({ yOffset: Number(e.target.value) })}
+                      className="h-1.5 w-full cursor-pointer accent-emerald-400"
+                    />
+                  </div>
+
+                  {/* Yaw Rotation Slider */}
+                  <div className="space-y-1 border-t border-slate-800/70 pt-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-300">Xoay hướng mặt (°)</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={-180}
+                          max={180}
+                          step={5}
+                          value={slotConfig.rotationYDeg}
+                          onChange={(e) => updateSlot({ rotationYDeg: Number(e.target.value) || 0 })}
+                          className="w-16 border border-slate-700 bg-[#111822] px-1.5 py-0.5 text-right font-mono text-xs text-white tabular-nums"
+                        />
+                        <span className="font-mono text-[11px] text-slate-400">°</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
                       min={-180}
                       max={180}
-                      step={15}
-                      value={slotConfig.rotationYDeg}
-                      onChange={(e) => updateSlot({ rotationYDeg: Number(e.target.value) || 0 })}
-                      className="mt-1 w-full border border-slate-700 bg-[#111822] px-2.5 py-1.5 font-mono text-xs text-white"
+                      step={5}
+                      value={Math.min(180, Math.max(-180, slotConfig.rotationYDeg))}
+                      onChange={(e) => updateSlot({ rotationYDeg: Number(e.target.value) })}
+                      className="h-1.5 w-full cursor-pointer accent-purple-400"
                     />
-                  </label>
+                  </div>
                 </div>
 
                 {/* Quick 90-degree orientation buttons */}
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                   <span className="text-[11px] text-slate-400">Xoay nhanh:</span>
                   {[0, 90, 180, -90].map((deg) => (
                     <button
@@ -1408,7 +1607,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                   Thư viện file GLB đã lưu trong D1 ({assets.length})
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-400">
-                  Bấm <strong className="text-emerald-300">Làm nhẹ</strong> trên bất kỳ mô hình nào đã tải lên trước đây để nén trực tiếp (giảm đa giác + Meshopt + texture) và tự động thay thế không cần upload lại.
+                  Đổi tên file, bấm <strong className="text-emerald-300">Làm nhẹ</strong> trực tiếp hoặc chọn bất kỳ vật thể/nhân vật nào trong danh sách để gắn và căn chỉnh ngay.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1444,113 +1643,218 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
               <div className="mt-3 divide-y divide-slate-800/80 border border-slate-800 bg-[#0B1117]">
                 {assets.map((asset) => {
                   const isAssignedHere = slotConfig.modelUrl === asset.url;
+                  const assignedSlotIds = assignedSlotsByUrl.get(asset.url) ?? [];
+                  const targetSlotId: ModelSlotId =
+                    assetAssignTarget[asset.id] ?? assignedSlotIds[0] ?? selectedSlotId;
                   const isHeavy = asset.byteSize >= HEAVY_ASSET_THRESHOLD_BYTES;
                   const isOptimizingThis = optimizingAssetId === asset.id;
-                  const anyBusy = Boolean(uploadingTarget) || Boolean(optimizingAssetId) || batchOptimizing;
+                  const isRenamingThis = renamingAssetId === asset.id;
+                  const anyBusy =
+                    Boolean(uploadingTarget) ||
+                    Boolean(optimizingAssetId) ||
+                    batchOptimizing ||
+                    renamingBusy;
                   return (
                     <div
                       key={asset.id}
-                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                      className="space-y-2 px-3 py-2.5 text-xs"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate font-semibold text-slate-100">{asset.name}</span>
-                          <span
-                            className={`px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                              asset.source === 'tripo'
-                                ? 'bg-purple-950/70 text-purple-300'
-                                : 'bg-sky-950/70 text-sky-300'
-                            }`}
-                          >
-                            {asset.source === 'tripo' ? 'Tripo' : 'Local'}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-                              asset.byteSize >= 10 * 1024 * 1024
-                                ? 'border border-red-500/50 bg-red-950/60 text-red-300'
-                                : isHeavy
-                                ? 'border border-amber-500/50 bg-amber-950/50 text-amber-300'
-                                : 'text-emerald-300'
-                            }`}
-                          >
-                            {formatBytes(asset.byteSize)}
-                          </span>
-                        </div>
-                        <div className="font-mono text-[10px] text-slate-500">
-                          {isOptimizingThis ? (
-                            <span className="text-emerald-300">{optimizingAssetStage}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          {isRenamingThis ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={renameDraft}
+                                maxLength={80}
+                                autoFocus
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleCommitRename(asset);
+                                  } else if (e.key === 'Escape') {
+                                    setRenamingAssetId(null);
+                                  }
+                                }}
+                                className="min-w-[180px] flex-1 border border-amber-400 bg-[#111822] px-2 py-1 text-xs text-white focus:outline-none"
+                                placeholder="Nhập tên mô hình..."
+                              />
+                              <button
+                                type="button"
+                                disabled={renamingBusy}
+                                onClick={() => void handleCommitRename(asset)}
+                                className="flex items-center gap-1 border border-emerald-500/70 bg-emerald-950/70 px-2 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-900 cursor-pointer"
+                              >
+                                <Check className="h-3 w-3" />
+                                Lưu
+                              </button>
+                              <button
+                                type="button"
+                                disabled={renamingBusy}
+                                onClick={() => setRenamingAssetId(null)}
+                                className="flex items-center gap-1 border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                                Huỷ
+                              </button>
+                            </div>
                           ) : (
-                            asset.url
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate font-semibold text-slate-100">{asset.name}</span>
+                              <button
+                                type="button"
+                                disabled={anyBusy}
+                                onClick={() => handleStartRename(asset)}
+                                className="border border-slate-800 bg-slate-900/80 p-1 text-slate-400 hover:border-amber-400/60 hover:text-amber-200 cursor-pointer disabled:opacity-40"
+                                title="Đổi tên mô hình"
+                                aria-label="Đổi tên mô hình"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              <span
+                                className={`px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                  asset.source === 'tripo'
+                                    ? 'bg-purple-950/70 text-purple-300'
+                                    : 'bg-sky-950/70 text-sky-300'
+                                }`}
+                              >
+                                {asset.source === 'tripo' ? 'Tripo' : 'Local'}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                                  asset.byteSize >= 10 * 1024 * 1024
+                                    ? 'border border-red-500/50 bg-red-950/60 text-red-300'
+                                    : isHeavy
+                                    ? 'border border-amber-500/50 bg-amber-950/50 text-amber-300'
+                                    : 'text-emerald-300'
+                                }`}
+                              >
+                                {formatBytes(asset.byteSize)}
+                              </span>
+                            </div>
                           )}
+
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {isOptimizingThis ? (
+                              <span className="font-mono text-[10px] text-emerald-300">
+                                {optimizingAssetStage}
+                              </span>
+                            ) : assignedSlotIds.length > 0 ? (
+                              assignedSlotIds.map((sId) => (
+                                <button
+                                  key={sId}
+                                  type="button"
+                                  onClick={() => {
+                                    setCategory('all');
+                                    setSelectedSlotId(sId);
+                                    setPreviewDefault(false);
+                                    editorTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  }}
+                                  className="flex items-center gap-1 border border-emerald-500/40 bg-emerald-950/40 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-900/60 cursor-pointer"
+                                  title="Bấm để mở và căn chỉnh đối tượng này"
+                                >
+                                  <CheckCircle2 className="h-2.5 w-2.5" />
+                                  {MODEL_SLOT_MAP[sId]?.label ?? sId}
+                                </button>
+                              ))
+                            ) : (
+                              <span className="font-mono text-[10px] text-slate-500">
+                                Chưa gắn vật thể nào · {asset.url}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={anyBusy}
+                            onClick={() => void optimizeExistingAsset(asset)}
+                            className={`flex items-center gap-1 border px-2.5 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                              isHeavy
+                                ? 'border-emerald-400/80 bg-emerald-950/70 text-emerald-200 hover:bg-emerald-900/80'
+                                : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-400 hover:text-emerald-200'
+                            }`}
+                            title="Tải về trình duyệt, nén đa giác + Meshopt + texture và thay thế trực tiếp file này trong D1"
+                          >
+                            <Minimize2 className="h-3 w-3" />
+                            {isOptimizingThis ? 'Đang nén...' : 'Làm nhẹ'}
+                          </button>
+                          {selectedMeta.supportsRig && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={anyBusy}
+                                onClick={() => updateSlot({ walkAnimUrl: asset.url })}
+                                className="border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-sky-400 cursor-pointer disabled:opacity-50"
+                                title={`Dùng file này làm hành động Đi (Walk) cho ${selectedMeta.label}`}
+                              >
+                                +Walk
+                              </button>
+                              <button
+                                type="button"
+                                disabled={anyBusy}
+                                onClick={() => updateSlot({ runAnimUrl: asset.url })}
+                                className="border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-sky-400 cursor-pointer disabled:opacity-50"
+                                title={`Dùng file này làm hành động Chạy (Run) cho ${selectedMeta.label}`}
+                              >
+                                +Run
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            disabled={anyBusy}
+                            onClick={() => void handleDeleteAsset(asset)}
+                            className="border border-red-900/70 bg-red-950/40 p-1.5 text-red-300 hover:bg-red-900/60 cursor-pointer disabled:opacity-50"
+                            title="Xoá file khỏi D1"
+                            aria-label="Xoá mô hình"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
+                      {/* Direct Target Object Assignment Row */}
+                      <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/60 pt-2">
+                        <span className="flex items-center gap-1 text-[11px] text-slate-400">
+                          <Link2 className="h-3 w-3 text-amber-400" />
+                          Gắn cho vật thể:
+                        </span>
+                        <select
+                          value={targetSlotId}
                           disabled={anyBusy}
-                          onClick={() => void optimizeExistingAsset(asset)}
-                          className={`flex items-center gap-1 border px-2.5 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
-                            isHeavy
-                              ? 'border-emerald-400/80 bg-emerald-950/70 text-emerald-200 hover:bg-emerald-900/80'
-                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-400 hover:text-emerald-200'
-                          }`}
-                          title="Tải về trình duyệt, nén đa giác + Meshopt + texture và thay thế trực tiếp file này trong D1"
-                        >
-                          <Minimize2 className="h-3 w-3" />
-                          {isOptimizingThis ? 'Đang nén...' : 'Làm nhẹ'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={anyBusy}
-                          onClick={() =>
-                            updateSlot({
-                              enabled: true,
-                              modelUrl: asset.url,
-                              assetName: asset.name,
-                              tripoTaskId: asset.tripoTaskId ?? slotConfig.tripoTaskId,
-                            })
+                          onChange={(e) =>
+                            setAssetAssignTarget((prev) => ({
+                              ...prev,
+                              [asset.id]: e.target.value as ModelSlotId,
+                            }))
                           }
-                          className={`flex items-center gap-1 border px-2.5 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
-                            isAssignedHere
-                              ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-300'
-                              : 'border-amber-500/60 bg-amber-950/50 text-amber-200 hover:bg-amber-900/60'
-                          }`}
+                          className="min-w-[210px] flex-1 border border-slate-700 bg-[#111822] px-2 py-1 text-[11px] text-slate-100 focus:border-amber-400 focus:outline-none"
                         >
-                          {isAssignedHere && <CheckCircle2 className="h-3 w-3" />}
-                          {isAssignedHere ? 'Đang dùng' : 'Gắn chính'}
-                        </button>
-                        {selectedMeta.supportsRig && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={anyBusy}
-                              onClick={() => updateSlot({ walkAnimUrl: asset.url })}
-                              className="border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-sky-400 cursor-pointer disabled:opacity-50"
-                              title="Dùng file này làm hành động Đi (Walk)"
-                            >
-                              +Walk
-                            </button>
-                            <button
-                              type="button"
-                              disabled={anyBusy}
-                              onClick={() => updateSlot({ runAnimUrl: asset.url })}
-                              className="border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-sky-400 cursor-pointer disabled:opacity-50"
-                              title="Dùng file này làm hành động Chạy (Run)"
-                            >
-                              +Run
-                            </button>
-                          </>
-                        )}
+                          {SLOT_GROUPS_FOR_SELECT.map((grp) => (
+                            <optgroup key={grp.label} label={grp.label}>
+                              {grp.items.map((item) => (
+                                <option key={item.id} value={item.id}>
+                                  {item.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
                         <button
                           type="button"
                           disabled={anyBusy}
-                          onClick={() => void handleDeleteAsset(asset)}
-                          className="border border-red-900/70 bg-red-950/40 p-1.5 text-red-300 hover:bg-red-900/60 cursor-pointer disabled:opacity-50"
-                          title="Xoá file khỏi D1"
-                          aria-label="Xoá mô hình"
+                          onClick={() => handleAssignAssetToSpecificSlot(asset, targetSlotId)}
+                          className={`flex items-center gap-1 whitespace-nowrap border px-2.5 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                            isAssignedHere && targetSlotId === selectedSlotId
+                              ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-300'
+                              : 'border-amber-500/70 bg-amber-950/60 text-amber-200 hover:bg-amber-900/70'
+                          }`}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <CheckCircle2 className="h-3 w-3" />
+                          Gắn &amp; Chỉnh
                         </button>
                       </div>
                     </div>
