@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { ModelSlotConfig, ModelSlotId } from '../../shared/systemConfig';
+import { MODEL_SLOT_MAP, ModelSlotConfig, ModelSlotId } from '../../shared/systemConfig';
 import {
   CustomModelInstance,
   customModelRegistry,
@@ -10,31 +10,48 @@ import {
   MotionState,
 } from '../game/customModels';
 
+export interface ModelPreviewMetrics {
+  width: number;
+  height: number;
+  depth: number;
+  footprintClamped: boolean;
+  targetHeight: number;
+  targetFootprint: number;
+}
+
 interface ModelPreview3DProps {
   slotId: ModelSlotId;
   config: ModelSlotConfig;
   motion: MotionState;
+  showSizeGuide?: boolean;
   onClipsDetected?: (clips: string[]) => void;
+  onMetricsDetected?: (metrics: ModelPreviewMetrics | null) => void;
 }
 
 export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
   slotId,
   config,
   motion,
+  showSizeGuide = true,
   onClipsDetected,
+  onMetricsDetected,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const motionRef = useRef<MotionState>(motion);
   const configRef = useRef<ModelSlotConfig>(config);
   const slotIdRef = useRef<ModelSlotId>(slotId);
+  const showGuideRef = useRef<boolean>(showSizeGuide);
   const onClipsRef = useRef(onClipsDetected);
+  const onMetricsRef = useRef(onMetricsDetected);
 
   const [status, setStatus] = useState<'empty' | 'loading' | 'ready' | 'error'>('empty');
 
   motionRef.current = motion;
   configRef.current = config;
   slotIdRef.current = slotId;
+  showGuideRef.current = showSizeGuide;
   onClipsRef.current = onClipsDetected;
+  onMetricsRef.current = onMetricsDetected;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -66,7 +83,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     controls.dampingFactor = 0.08;
     controls.target.set(0, 1.0, 0);
     controls.minDistance = 1.2;
-    controls.maxDistance = 14;
+    controls.maxDistance = 16;
     controls.update();
 
     const hemi = new THREE.HemisphereLight(0xcbe6ff, 0x263240, 0.9);
@@ -76,7 +93,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     rim.position.set(-4, 4, -5);
     scene.add(hemi, key, rim);
 
-    const grid = new THREE.GridHelper(8, 16, 0x334155, 0x1e293b);
+    const grid = new THREE.GridHelper(10, 20, 0x334155, 0x1e293b);
     scene.add(grid);
 
     // Direction arrow pointing +Z (front of character in game)
@@ -90,6 +107,18 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     );
     scene.add(dirArrow);
 
+    // Design target envelope wireframe box (shows ideal game height x footprint)
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    const guideEdges = new THREE.EdgesGeometry(unitBox);
+    unitBox.dispose();
+    const guideMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.42,
+    });
+    const guideBox = new THREE.LineSegments(guideEdges, guideMat);
+    scene.add(guideBox);
+
     const holder = new THREE.Group();
     scene.add(holder);
 
@@ -100,9 +129,21 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     let walkPhase = 0;
     let disposed = false;
 
+    const updateGuideBox = () => {
+      const meta = MODEL_SLOT_MAP[slotIdRef.current];
+      const targetH = meta?.defaultTargetHeight ?? 1.9;
+      const targetW = meta?.defaultMaxFootprint ?? 1.5;
+      guideBox.visible = showGuideRef.current;
+      guideBox.scale.set(targetW, targetH, targetW);
+      guideBox.position.set(0, targetH / 2, 0);
+    };
+    updateGuideBox();
+
     const rebuildIfNeeded = () => {
       const cfg = configRef.current;
       const sId = slotIdRef.current;
+      const meta = MODEL_SLOT_MAP[sId];
+      updateGuideBox();
 
       if (!cfg.modelUrl) {
         if (activeInstance) {
@@ -113,6 +154,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
         activeKey = '';
         setStatus('empty');
         onClipsRef.current?.([]);
+        onMetricsRef.current?.(null);
         return;
       }
 
@@ -133,12 +175,17 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
         previewCfg.attackClip,
       ].join('|');
 
-      if (activeInstance && activeKey === desiredKey && activeInstance.signature.includes(desiredKey.split('|').slice(1).join('|'))) {
+      if (
+        activeInstance &&
+        activeKey === desiredKey &&
+        activeInstance.signature.includes(desiredKey.split('|').slice(1).join('|'))
+      ) {
         return;
       }
 
       if (customModelRegistry.hasFailed(previewCfg.modelUrl)) {
         setStatus('error');
+        onMetricsRef.current?.(null);
         return;
       }
 
@@ -163,11 +210,24 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
       holder.add(inst.root);
       setStatus('ready');
       onClipsRef.current?.(inst.clipNames);
+      onMetricsRef.current?.({
+        width: inst.normalizedSize.width,
+        height: inst.normalizedSize.height,
+        depth: inst.normalizedSize.depth,
+        footprintClamped: inst.footprintClamped,
+        targetHeight: meta?.defaultTargetHeight ?? previewCfg.targetHeight,
+        targetFootprint: meta?.defaultMaxFootprint ?? 1.5,
+      });
 
-      // Fit camera distance nicely to model height
-      const h = Math.max(0.8, previewCfg.targetHeight * previewCfg.scale);
-      controls.target.set(0, h * 0.5, 0);
-      camera.position.set(h * 0.9, h * 0.82, h * 2.05);
+      // Fit camera distance nicely to model & design box
+      const fitSpan = Math.max(
+        0.9,
+        inst.normalizedSize.height,
+        inst.normalizedSize.width * 0.85,
+        meta?.defaultTargetHeight ?? 1.8
+      );
+      controls.target.set(0, fitSpan * 0.48, 0);
+      camera.position.set(fitSpan * 0.95, fitSpan * 0.85, fitSpan * 2.15);
       controls.update();
     };
 
@@ -212,6 +272,8 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
       unsubLoaded();
       ro.disconnect();
       controls.dispose();
+      guideEdges.dispose();
+      guideMat.dispose();
       if (activeInstance) {
         holder.remove(activeInstance.root);
         activeInstance.dispose();
@@ -232,10 +294,10 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
   }, [config.modelUrl, config.walkAnimUrl, config.runAnimUrl, config.attackAnimUrl]);
 
   return (
-    <div className="relative h-[260px] w-full overflow-hidden border border-slate-800 bg-[#0C121A]">
+    <div className="relative h-[268px] w-full overflow-hidden border border-slate-800 bg-[#0C121A]">
       <div ref={hostRef} className="h-full w-full" />
-      <div className="pointer-events-none absolute top-2 left-2 bg-[#0B1117]/85 px-2 py-1 font-mono text-[10px] text-slate-300">
-        Mũi tên vàng = Hướng mặt trước trong game · Kéo để xoay 360°
+      <div className="pointer-events-none absolute top-2 left-2 bg-[#0B1117]/88 px-2 py-1 font-mono text-[10px] text-slate-300">
+        Mũi tên vàng = Mặt trước · Khung xanh = Kích thước chuẩn thiết kế game
       </div>
       {status === 'empty' && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#0C121A]/85 px-4 text-center">

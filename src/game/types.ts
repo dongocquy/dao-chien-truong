@@ -351,4 +351,9 @@ export interface HudSnapshot {
     hitMarkerCrit: boolean;
     recoilSpread: number;
   };
+  skillState: {
+    overdriveDurationSec: number;
+    dodgeActiveTimer: number;
+    recentProcs: Partial<Record<PerkId | 'dodge' | 'grenade' | 'medkit' | 'overdrive', number>>;
+  };
 }

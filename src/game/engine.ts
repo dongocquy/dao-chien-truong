@@ -334,6 +334,9 @@ export class GameEngine {
 
   private overdriveCharge = 0;
   private overdriveActiveTimer = 0;
+  private recentSkillProcs: Partial<
+    Record<PerkId | 'dodge' | 'grenade' | 'medkit' | 'overdrive', number>
+  > = {};
   private comboCount = 0;
   private comboTimer = 0;
   private magnetSweepTimer = 0;
@@ -941,6 +944,7 @@ export class GameEngine {
   public useMedkit(): void {
     if (this.medkits <= 0 || this.hp >= this.maxHp) return;
     this.medkits -= 1;
+    this.recentSkillProcs.medkit = 0.85;
     const healPct = getActiveSystemConfig().combat.medkitHealPct;
     const heal = Math.round(this.maxHp * healPct);
     this.hp = Math.min(this.maxHp, this.hp + heal);
@@ -1009,6 +1013,7 @@ export class GameEngine {
     if (this.grenades <= 0 || this.grenadeCooldown > 0) return;
     this.grenades -= 1;
     this.grenadeCooldown = 0.85;
+    this.recentSkillProcs.grenade = 0.85;
     const target = this.findBestTpsTarget(this.player.x, this.player.y, 330, false, 0.7);
     let tx: number;
     let ty: number;
@@ -1149,6 +1154,7 @@ export class GameEngine {
     const combatCfg = getActiveSystemConfig().combat;
     this.overdriveCharge = 0;
     this.overdriveActiveTimer = combatCfg.overdriveDurationSec;
+    this.recentSkillProcs.overdrive = 1.0;
     soundEngine.playOverdrive();
     this.triggerShake(10, 0.38);
     this.spawnRingParticle(this.player.x, this.player.y, '#FBBF24', 120);
@@ -1902,6 +1908,7 @@ export class GameEngine {
     this.player.isRolling = true;
     this.player.rollTimer = 0.25;
     this.player.invulnTimer = 0.34;
+    this.recentSkillProcs.dodge = 0.75;
     this.moveTarget = null;
 
     let ix = 0;
@@ -2017,6 +2024,17 @@ export class GameEngine {
     }
     if (this.overdriveActiveTimer > 0) {
       this.overdriveActiveTimer = Math.max(0, this.overdriveActiveTimer - dt);
+    }
+    for (const k of Object.keys(this.recentSkillProcs) as (keyof typeof this.recentSkillProcs)[]) {
+      const val = this.recentSkillProcs[k];
+      if (val !== undefined) {
+        const next = val - dt;
+        if (next <= 0) {
+          delete this.recentSkillProcs[k];
+        } else {
+          this.recentSkillProcs[k] = next;
+        }
+      }
     }
 
     // In Auto mode, automatically unleash Tactical Airstrike once Overdrive hits 100% and enemies are nearby!
@@ -3321,6 +3339,7 @@ export class GameEngine {
 
             if (b.cryoLevel && b.cryoLevel > 0) {
               e.chillTimer = 2.5;
+              this.recentSkillProcs.cryo_rounds = 0.7;
             }
 
             this.damageEnemy(e, b.damage, b.crit, j);
@@ -3348,6 +3367,7 @@ export class GameEngine {
               if (b.bouncesLeft && b.bouncesLeft > 0) {
                 const nextTarget = this.findNearestEnemyExcluding(hitX, hitY, 260, b.hitIds);
                 if (nextTarget) {
+                  this.recentSkillProcs.ricochet = 0.7;
                   b.bouncesLeft -= 1;
                   const speed = Math.hypot(b.vx, b.vy);
                   const nang = Math.atan2(nextTarget.y - hitY, nextTarget.x - hitX);
@@ -3429,6 +3449,7 @@ export class GameEngine {
       cy = ny;
     }
     if (jumped) {
+      this.recentSkillProcs.chain_lightning = 0.75;
       soundEngine.playLightning();
     }
   }
@@ -3466,6 +3487,7 @@ export class GameEngine {
     // Cluster Grenade Perk: split into mini sub-bombs on impact!
     const clusterLv = this.perks.cluster_grenade ?? 0;
     if (!g.isSubCluster && clusterLv > 0) {
+      this.recentSkillProcs.cluster_grenade = 0.85;
       const subCount = 1 + clusterLv;
       const subDmg = Math.round(g.damage * 0.55);
       for (let k = 0; k < subCount; k++) {
@@ -3574,6 +3596,7 @@ export class GameEngine {
       const healPct = ((2 + vampLv * 1.5) * dm.playerBonusRatio) / 100;
       const heal = Math.max(1, Math.round(this.maxHp * healPct));
       this.hp = Math.min(this.maxHp, this.hp + heal);
+      this.recentSkillProcs.vampiric = 0.75;
       this.spawnDamageText(this.player.x + 12, this.player.y - 38, `+${heal}`, '#FB7185', false);
     }
 
@@ -4343,6 +4366,11 @@ export class GameEngine {
         hitMarkerAlpha: this.hitMarkerAlpha,
         hitMarkerCrit: this.hitMarkerCrit,
         recoilSpread: this.recoilSpread,
+      },
+      skillState: {
+        overdriveDurationSec: getActiveSystemConfig().combat.overdriveDurationSec,
+        dodgeActiveTimer: Math.max(0, this.player.rollTimer),
+        recentProcs: { ...this.recentSkillProcs },
       },
       biome: this.currentBiome,
       landmarkName: this.activeDungeon

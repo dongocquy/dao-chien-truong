@@ -8,8 +8,10 @@ import {
   Cpu,
   Download,
   Footprints,
+  Minimize2,
   Play,
   RotateCcw,
+  Ruler,
   Sparkles,
   Trash2,
   Upload,
@@ -38,7 +40,12 @@ import {
   TripoTaskStatus,
   uploadLocalModelAsset,
 } from './adminApi';
-import { ModelPreview3D } from './ModelPreview3D';
+import {
+  GlbCompressionPreset,
+  GlbOptimizeResult,
+  optimizeGlbFile,
+} from './glbOptimizer';
+import { ModelPreview3D, ModelPreviewMetrics } from './ModelPreview3D';
 
 interface ModelStudioSectionProps {
   token: string;
@@ -69,6 +76,14 @@ const TRIPO_PRESET_OPTIONS = [
   { id: 'preset:shoot', label: 'Bắn súng (preset:shoot)' },
 ];
 
+const COMPRESSION_PRESETS: { id: GlbCompressionPreset; label: string; hint: string }[] = [
+  { id: 'auto', label: 'Tự động (Khuyên dùng)', hint: 'Nhân vật 1024px · Quái 768px · Cây/Đá 512px' },
+  { id: 'mobile_512', label: 'Siêu nhẹ 512px', hint: 'Giảm 85–95% dung lượng, tối ưu điện thoại' },
+  { id: 'balanced_1024', label: 'Cân bằng 1024px', hint: 'Sắc nét cho nhân vật chính & Boss' },
+  { id: 'high_2048', label: 'Nét cao 2048px', hint: 'Giữ chi tiết cao, chuyển PNG → JPEG gọn' },
+  { id: 'original', label: 'Giữ gốc', hint: 'Không nén trước khi tải lên' },
+];
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -85,13 +100,18 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
   const [selectedSlotId, setSelectedSlotId] = useState<ModelSlotId>('player');
   const [previewMotion, setPreviewMotion] = useState<MotionState>('idle');
   const [detectedClips, setDetectedClips] = useState<string[]>([]);
+  const [previewMetrics, setPreviewMetrics] = useState<ModelPreviewMetrics | null>(null);
+  const [showSizeGuide, setShowSizeGuide] = useState<boolean>(true);
   const [guideOpen, setGuideOpen] = useState<boolean>(true);
 
-  // Asset library state
+  // Asset library & browser-side GLB optimizer state
   const [assets, setAssets] = useState<StoredModelAssetSummary[]>([]);
   const [loadingAssets, setLoadingAssets] = useState<boolean>(false);
   const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [compressionPreset, setCompressionPreset] = useState<GlbCompressionPreset>('auto');
+  const [compressStage, setCompressStage] = useState<string | null>(null);
+  const [lastCompressResult, setLastCompressResult] = useState<GlbOptimizeResult | null>(null);
 
   // Tripo API state
   const [tripoConfigured, setTripoConfigured] = useState<boolean | null>(null);
@@ -159,6 +179,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
   useEffect(() => {
     setTripoPrompt(selectedMeta.suggestedPrompt);
     setDetectedClips([]);
+    setPreviewMetrics(null);
     setPreviewMotion('idle');
     if (slotConfig.tripoTaskId) {
       setTripoTaskIdInput(slotConfig.tripoTaskId);
@@ -193,23 +214,45 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
     }
     setUploadingTarget(targetField);
     setUploadProgress(0);
+    setCompressStage(null);
     try {
-      const saved = await uploadLocalModelAsset(token, file, file.name, (pct) => {
-        setUploadProgress(pct);
+      const optimized = await optimizeGlbFile(file, {
+        preset: compressionPreset,
+        category: selectedMeta.category,
+        onStage: (stage) => setCompressStage(stage),
       });
+      setLastCompressResult(optimized);
+      setCompressStage(null);
+
+      const saved = await uploadLocalModelAsset(
+        token,
+        optimized.file,
+        optimized.file.name,
+        (pct) => {
+          setUploadProgress(pct);
+        }
+      );
       setAssets((prev) => [saved, ...prev]);
       if (targetField === 'modelUrl') {
         updateSlot({
           enabled: true,
           modelUrl: saved.url,
           assetName: saved.name,
+          // Auto-align fresh model to the game's design target height & clean scale
+          targetHeight: selectedMeta.defaultTargetHeight,
+          scale: 1.0,
+          yOffset: 0,
         });
       } else {
         updateSlot({ [targetField]: saved.url });
       }
+      const savingsSummary =
+        optimized.savedPct > 0
+          ? `Đã nén ${formatBytes(optimized.originalBytes)} → ${formatBytes(optimized.optimizedBytes)} (-${optimized.savedPct}%) và tải lên thành công!`
+          : `Đã tải lên "${saved.name}" (${formatBytes(saved.byteSize)}).`;
       onFeedback({
         kind: 'success',
-        text: `Đã tải lên "${saved.name}" (${formatBytes(saved.byteSize)}). Nhấn "Lưu & Áp dụng" để đồng bộ toàn game.`,
+        text: `${savingsSummary} Đã tự căn chuẩn kích thước game — nhấn "Lưu & Áp dụng" để đồng bộ.`,
       });
     } catch (err) {
       onFeedback({
@@ -218,6 +261,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
       });
     } finally {
       setUploadingTarget(null);
+      setCompressStage(null);
       setUploadProgress(0);
     }
   };
@@ -568,8 +612,48 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                   slotId={selectedSlotId}
                   config={slotConfig}
                   motion={previewMotion}
+                  showSizeGuide={showSizeGuide}
                   onClipsDetected={setDetectedClips}
+                  onMetricsDetected={setPreviewMetrics}
                 />
+
+                {/* Live 3D Design Size Readout + Wireframe Guide Toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border border-slate-800 bg-[#0B1117] px-2.5 py-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-slate-300">
+                    <Ruler className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                    {previewMetrics ? (
+                      <>
+                        <span>
+                          Thực tế:{' '}
+                          <strong className="text-white">
+                            C {previewMetrics.height}m × R {previewMetrics.width}m × S {previewMetrics.depth}m
+                          </strong>
+                        </span>
+                        {previewMetrics.footprintClamped && (
+                          <span className="border border-sky-500/50 bg-sky-950/60 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-200">
+                            Đã tự thu gọn bề ngang vừa khung game
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span>
+                        Khung chuẩn thiết kế:{' '}
+                        <strong className="text-sky-300">
+                          Cao {selectedMeta.defaultTargetHeight}m · Ngang tối đa {selectedMeta.defaultMaxFootprint}m
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showSizeGuide}
+                      onChange={(e) => setShowSizeGuide(e.target.checked)}
+                      className="accent-sky-400"
+                    />
+                    Khung chuẩn 3D
+                  </label>
+                </div>
 
                 {selectedMeta.supportsRig && (
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -606,8 +690,25 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
 
               {/* Transform & Orientation Calibration */}
               <div className="space-y-3 border border-slate-800 bg-[#0B1117] p-3.5">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                  Căn chỉnh kích thước &amp; hướng mặt
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                    Căn chỉnh kích thước &amp; hướng mặt
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSlot({
+                        targetHeight: selectedMeta.defaultTargetHeight,
+                        scale: 1.0,
+                        yOffset: 0,
+                      })
+                    }
+                    className="flex items-center gap-1 whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-2 py-0.5 text-[10px] font-bold text-sky-200 hover:bg-sky-900/60 cursor-pointer"
+                    title={`Đưa về kích thước chuẩn thiết kế game (Cao ${selectedMeta.defaultTargetHeight}m · Ngang tối đa ${selectedMeta.defaultMaxFootprint}m)`}
+                  >
+                    <Ruler className="h-3 w-3" />
+                    Căn chuẩn thiết kế
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -724,9 +825,63 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
 
             {/* Local Upload & Direct URL Inputs */}
             <div className="mt-5 space-y-3 border-t border-slate-800 pt-4">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
-                <Upload className="h-3.5 w-3.5 text-emerald-400" />
-                Upload từ máy tính (.glb) hoặc dán URL HTTPS
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
+                  <Upload className="h-3.5 w-3.5 text-emerald-400" />
+                  Upload từ máy tính (.glb) hoặc dán URL HTTPS
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  Tự động nén texture &amp; căn chuẩn kích thước trên trình duyệt trước khi tải lên
+                </span>
+              </div>
+
+              {/* Browser-side GLB Compression Preset Bar */}
+              <div className="space-y-2 border border-slate-800 bg-[#0B1117] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    Nén GLB trên trình duyệt (giữ nguyên xương &amp; hoạt ảnh):
+                  </span>
+                  <span className="text-slate-400">
+                    {COMPRESSION_PRESETS.find((p) => p.id === compressionPreset)?.hint}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {COMPRESSION_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={Boolean(uploadingTarget)}
+                      onClick={() => setCompressionPreset(p.id)}
+                      className={`border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                        compressionPreset === p.id
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                          : 'border-slate-700 bg-[#111822] text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                {lastCompressResult && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2 font-mono text-[11px] tabular-nums">
+                    {lastCompressResult.savedPct > 0 ? (
+                      <>
+                        <span className="text-emerald-300 font-bold">
+                          Đã nén: {formatBytes(lastCompressResult.originalBytes)} →{' '}
+                          {formatBytes(lastCompressResult.optimizedBytes)} (-{lastCompressResult.savedPct}%)
+                        </span>
+                        <span className="text-slate-400">
+                          · {lastCompressResult.texturesOptimized}/{lastCompressResult.texturesTotal} texture tối ưu ({lastCompressResult.maxTextureSizeUsed}px)
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">
+                        Lần tải gần nhất: {formatBytes(lastCompressResult.originalBytes)} ({lastCompressResult.skippedReason || 'Giữ nguyên'})
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Primary Model GLB */}
@@ -746,7 +901,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                 <label className="flex items-center justify-center gap-1.5 whitespace-nowrap border border-emerald-500/70 bg-emerald-950/60 px-3.5 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-900/70 cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
                   {uploadingTarget === 'modelUrl'
-                    ? `Đang tải ${uploadProgress}%...`
+                    ? compressStage || `Đang tải ${uploadProgress}%...`
                     : 'Upload Model chính (.glb)'}
                   <input
                     type="file"

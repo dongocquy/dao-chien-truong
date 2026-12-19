@@ -30,6 +30,8 @@ export interface ModelSlotMeta {
   label: string;
   description: string;
   defaultTargetHeight: number;
+  /** Maximum horizontal width/depth envelope in meters matching game design & collision radius */
+  defaultMaxFootprint: number;
   supportsRig: boolean;
   defaultRigType: 'biped' | 'quadruped';
   suggestedPrompt: string;
@@ -82,6 +84,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Chiến Binh Commando (Nhân vật chính)',
     description: 'Nhân vật người chơi điều khiển góc nhìn thứ 3 (hỗ trợ Đứng / Đi / Chạy / Bắn)',
     defaultTargetHeight: 1.92,
+    defaultMaxFootprint: 1.45,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -93,6 +96,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Drone Chiến Thuật',
     description: 'Drone bay hỗ trợ bắn quái và tự động nhặt chiến lợi phẩm',
     defaultTargetHeight: 0.72,
+    defaultMaxFootprint: 1.15,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -104,6 +108,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Chó Robot K9',
     description: 'Đồng hành 4 chân tấn công tầm gần và bắn tháp pháo lưng',
     defaultTargetHeight: 1.05,
+    defaultMaxFootprint: 1.75,
     supportsRig: true,
     defaultRigType: 'quadruped',
     suggestedPrompt:
@@ -115,6 +120,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'NPC Chỉ Huy Căn Cứ',
     description: 'Chỉ huy đứng tại Căn Cứ Địa Cầu giao nhiệm vụ & đấu trường',
     defaultTargetHeight: 1.95,
+    defaultMaxFootprint: 1.45,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -126,6 +132,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'NPC Thợ Rèn Vũ Khí',
     description: 'Kỹ sư nâng cấp vũ khí, giáp trụ và đồng hành tại Căn Cứ',
     defaultTargetHeight: 1.9,
+    defaultMaxFootprint: 1.45,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -137,6 +144,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'NPC Bác Sĩ Chiến Trường',
     description: 'Quân y cung cấp túi máu và hồi phục tại Căn Cứ',
     defaultTargetHeight: 1.88,
+    defaultMaxFootprint: 1.45,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -148,6 +156,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Quái: Lính Xung Kích',
     description: 'Bộ binh Red Falcon xuất hiện ngoài bản đồ và trong Bí Cảnh',
     defaultTargetHeight: 1.88,
+    defaultMaxFootprint: 1.45,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -159,6 +168,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Quái: Xạ Thủ Bắn Tỉa',
     description: 'Lính bắn tỉa tầm xa có tia laser ngắm mục tiêu',
     defaultTargetHeight: 1.9,
+    defaultMaxFootprint: 1.55,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -170,6 +180,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Quái: Lính Phun Lửa',
     description: 'Đơn vị cận chiến trang bị bình nhiên liệu áp sát phun lửa',
     defaultTargetHeight: 1.95,
+    defaultMaxFootprint: 1.55,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -181,6 +192,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Quái: Tháp Pháo Tự Động',
     description: 'Tháp pháo cố định trong Hầm Căn Cứ & cứ điểm địch',
     defaultTargetHeight: 1.55,
+    defaultMaxFootprint: 1.85,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -192,6 +204,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Quái: Cơ Giáp Hạng Nặng',
     description: 'Robot chiến đấu hạng nặng giáp dày bắn đạn pháo',
     defaultTargetHeight: 2.55,
+    defaultMaxFootprint: 2.35,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -203,6 +216,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Quái: Người Đá Băng Giá',
     description: 'Quái tinh thể băng tại Động Tinh Thể & vùng tuyết',
     defaultTargetHeight: 2.45,
+    defaultMaxFootprint: 2.25,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -214,6 +228,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Quái: Xe Tăng Nham Thạch',
     description: 'Xe tăng thiết giáp hạng nặng tại vùng núi lửa & Lõi Nham Thạch',
     defaultTargetHeight: 2.0,
+    defaultMaxFootprint: 3.6,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -225,6 +240,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Sự Kiện: Drone / Xe Tiếp Tế',
     description: 'Đơn vị tiếp tế bọc thép sự kiện hộ tống rơi nhiều Scrap và trang bị',
     defaultTargetHeight: 2.2,
+    defaultMaxFootprint: 3.8,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -236,6 +252,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Boss Khu Vực & Boss Bí Cảnh',
     description: 'Thủ lĩnh cuối mỗi Bí Cảnh Hang Động và cứ điểm lớn',
     defaultTargetHeight: 3.55,
+    defaultMaxFootprint: 3.25,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -247,6 +264,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Boss Rìa Cực Địa Cầu (Lv.100)',
     description: 'Siêu Boss tối thượng tại 4 Rìa Cực Địa Cầu và Lõi Nham Thạch',
     defaultTargetHeight: 4.5,
+    defaultMaxFootprint: 4.4,
     supportsRig: true,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -258,6 +276,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Vật Thể: Cây Cối Tự Nhiên',
     description: 'Thay thế toàn bộ cây rừng, thông, dừa, anh đào trên bản đồ Địa Cầu',
     defaultTargetHeight: 4.4,
+    defaultMaxFootprint: 3.8,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -269,6 +288,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Vật Thể: Đá Tảng & Măng Đá',
     description: 'Đá tự nhiên, vách đá và cột thạch nhũ che chắn trong Bí Cảnh',
     defaultTargetHeight: 2.3,
+    defaultMaxFootprint: 2.8,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -280,6 +300,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Vật Thể: Công Trình & Lều Trại',
     description: 'Lều chỉ huy, chòi gác, di tích cổ và công trình trên bản đồ',
     defaultTargetHeight: 3.4,
+    defaultMaxFootprint: 4.2,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -291,6 +312,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Vật Thể: Thùng Tiếp Tế & Vật Cản',
     description: 'Thùng hàng quân sự và lô cốt thấp làm điểm nấp bắn súng TPS',
     defaultTargetHeight: 1.35,
+    defaultMaxFootprint: 1.65,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -302,6 +324,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Cổng Bí Cảnh (Hang Động)',
     description: 'Cổng vòm hang động phát sáng trên bản đồ Địa Cầu',
     defaultTargetHeight: 4.2,
+    defaultMaxFootprint: 3.8,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:
@@ -313,6 +336,7 @@ export const MODEL_SLOT_CATALOG: ModelSlotMeta[] = [
     label: 'Rương Kho Báu Bí Cảnh',
     description: 'Rương phần thưởng xuất hiện sau khi hạ Boss Bí Cảnh',
     defaultTargetHeight: 1.15,
+    defaultMaxFootprint: 1.55,
     supportsRig: false,
     defaultRigType: 'biped',
     suggestedPrompt:

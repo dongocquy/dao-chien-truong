@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
-import { ModelSlotConfig, ModelSlotId } from '../../shared/systemConfig';
+import { MODEL_SLOT_MAP, ModelSlotConfig, ModelSlotId } from '../../shared/systemConfig';
 import { getActiveSystemConfig } from './systemConfigStore';
 
 export type MotionState = 'idle' | 'walk' | 'run' | 'attack';
@@ -10,7 +10,9 @@ export interface LoadedGlbTemplate {
   url: string;
   scene: THREE.Group;
   animations: THREE.AnimationClip[];
+  rawWidth: number;
   rawHeight: number;
+  rawDepth: number;
   bottomY: number;
   centerX: number;
   centerZ: number;
@@ -26,6 +28,8 @@ export interface CustomModelInstance {
   clipNames: string[];
   currentMotion: MotionState | null;
   hasAnimations: boolean;
+  normalizedSize: { width: number; height: number; depth: number };
+  footprintClamped: boolean;
   flashMaterials: THREE.MeshStandardMaterial[];
   baseEmissiveColors: number[];
   baseEmissiveIntensity: number[];
@@ -65,15 +69,42 @@ function findClipByPreference(
   return matched ?? null;
 }
 
-function prepareLoadedScene(scene: THREE.Group): LoadedGlbTemplate {
+function computeTightMeshBounds(scene: THREE.Group): THREE.Box3 {
   scene.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(scene);
+  const meshBox = new THREE.Box3();
+  const tempBox = new THREE.Box3();
+  let foundMesh = false;
+
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    if (!mesh.geometry.boundingBox) {
+      mesh.geometry.computeBoundingBox();
+    }
+    if (!mesh.geometry.boundingBox || mesh.geometry.boundingBox.isEmpty()) return;
+    tempBox.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+    if (!tempBox.isEmpty() && Number.isFinite(tempBox.min.y) && Number.isFinite(tempBox.max.y)) {
+      meshBox.union(tempBox);
+      foundMesh = true;
+    }
+  });
+
+  if (foundMesh && !meshBox.isEmpty()) {
+    return meshBox;
+  }
+  return new THREE.Box3().setFromObject(scene);
+}
+
+function prepareLoadedScene(scene: THREE.Group): LoadedGlbTemplate {
+  const box = computeTightMeshBounds(scene);
   const size = new THREE.Vector3();
   const center = new THREE.Vector3();
   box.getSize(size);
   box.getCenter(center);
 
+  const rawWidth = Number.isFinite(size.x) && size.x > 0.02 ? size.x : 1.0;
   const rawHeight = Number.isFinite(size.y) && size.y > 0.02 ? size.y : 1.8;
+  const rawDepth = Number.isFinite(size.z) && size.z > 0.02 ? size.z : 1.0;
   const bottomY = Number.isFinite(box.min.y) ? box.min.y : 0;
   const centerX = Number.isFinite(center.x) ? center.x : 0;
   const centerZ = Number.isFinite(center.z) ? center.z : 0;
@@ -103,7 +134,9 @@ function prepareLoadedScene(scene: THREE.Group): LoadedGlbTemplate {
     url: '',
     scene,
     animations: [],
+    rawWidth,
     rawHeight,
+    rawDepth,
     bottomY,
     centerX,
     centerZ,
@@ -302,7 +335,27 @@ class GlbAssetRegistry {
     const root = new THREE.Group();
     const modelHolder = new THREE.Group();
 
-    const normScale = (cfg.targetHeight / Math.max(0.05, baseTemplate.rawHeight)) * cfg.scale;
+    const heightScale = cfg.targetHeight / Math.max(0.05, baseTemplate.rawHeight);
+    const slotMeta = MODEL_SLOT_MAP[slotId];
+    const maxHorizRaw = Math.max(baseTemplate.rawWidth, baseTemplate.rawDepth);
+    const allowedFootprint = slotMeta ? slotMeta.defaultMaxFootprint * 1.18 : 0;
+
+    // Fit height first, then softly clamp overly wide models (tanks, trees, winged bosses, T-pose spreads)
+    // so every 3D object fits its game design envelope and collision radius.
+    let baseNormScale = heightScale;
+    let footprintClamped = false;
+    if (allowedFootprint > 0 && maxHorizRaw * heightScale > allowedFootprint) {
+      baseNormScale = allowedFootprint / Math.max(0.05, maxHorizRaw);
+      footprintClamped = true;
+    }
+
+    const normScale = baseNormScale * cfg.scale;
+    const normalizedSize = {
+      width: Number((baseTemplate.rawWidth * normScale).toFixed(2)),
+      height: Number((baseTemplate.rawHeight * normScale).toFixed(2)),
+      depth: Number((baseTemplate.rawDepth * normScale).toFixed(2)),
+    };
+
     clonedObj.scale.setScalar(normScale);
     clonedObj.position.set(
       -baseTemplate.centerX * normScale,
@@ -422,6 +475,8 @@ class GlbAssetRegistry {
       clipNames: allClipNames,
       currentMotion: null,
       hasAnimations: hasAnyClip,
+      normalizedSize,
+      footprintClamped,
       flashMaterials,
       baseEmissiveColors,
       baseEmissiveIntensity,
