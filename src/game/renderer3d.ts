@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DungeonConfigItem, ModelSlotId } from '../../shared/systemConfig';
 import { CustomModelInstance, customModelRegistry, MotionState } from './customModels';
+import { attachMuzzleFlash, type MuzzleFlash } from './muzzleFlash';
 import { EARTH_LANDMARKS, NPCS, RARITY_CONFIG, TILE_SIZE } from './data';
 import { DungeonArenaLayout } from './dungeon';
 import {
@@ -251,6 +252,7 @@ export class SceneRenderer3D {
   private droneRig: CompanionDroneRig;
   private dogRig: RobotDogRig;
   private customPlayerModel: CustomModelInstance | null = null;
+  private playerMuzzleFlash: MuzzleFlash | null = null;
   private customDroneModel: CustomModelInstance | null = null;
   private customDogModel: CustomModelInstance | null = null;
   private customChestModel: CustomModelInstance | null = null;
@@ -620,6 +622,8 @@ export class SceneRenderer3D {
         this.commando.bodyPivot.remove(this.customPlayerModel.root);
         this.customPlayerModel.dispose();
         this.customPlayerModel = null;
+        this.playerMuzzleFlash?.dispose();
+        this.playerMuzzleFlash = null;
       }
       this.commando.leftLeg.visible = true;
       this.commando.rightLeg.visible = true;
@@ -638,6 +642,8 @@ export class SceneRenderer3D {
         }
         this.customPlayerModel = next;
         this.commando.bodyPivot.add(next.root);
+        this.playerMuzzleFlash?.dispose();
+        this.playerMuzzleFlash = attachMuzzleFlash(next.root);
       }
     }
 
@@ -788,7 +794,9 @@ export class SceneRenderer3D {
     this.width = Math.max(1, width);
     this.height = Math.max(1, height);
     this.camera.aspect = this.width / this.height;
-    this.camera.updateProjectionMatrix();
+    // Shift the framing so the player sits higher, clear of the bottom HUD (angle and FOV unchanged)
+    const lift = this.height * 0.11;
+    this.camera.setViewOffset(this.width, this.height, 0, lift, this.width, this.height);
     this.renderer.setSize(this.width, this.height);
     this.resizeOverlay();
   }
@@ -1395,6 +1403,15 @@ export class SceneRenderer3D {
         player.overdriveActive ? 1.25 : 1.0
       );
       this.customPlayerModel.setFlash(player.hitFlash > 0);
+
+      // Recoil punch per shot. Done in code: the shot window (muzzleFlash, 65ms) is too short
+      // for an animation clip, and walk/run clips override 'attack' while moving.
+      if (this.customPlayerModel.hasAnimations) {
+        const kick = Math.min(1, Math.max(0, player.muzzleFlash) / 0.065);
+        this.customPlayerModel.modelHolder.position.z = -0.12 * kick;
+        this.customPlayerModel.modelHolder.rotation.x = -0.09 * kick;
+      }
+      this.playerMuzzleFlash?.update(Math.min(1, Math.max(0, player.muzzleFlash) / 0.065));
     }
 
     // Active 3D firearm visibility & recoil
