@@ -2922,14 +2922,14 @@ export class GameEngine {
         if (this.droneLevel >= 25 && this.drone.orbitalCooldown <= 0 && this.hasEnemiesAroundPlayer(220)) {
           this.drone.orbitalCooldown = 9.0 * companionCdMult;
           soundEngine.playLightning();
-          this.spawnRingParticle(this.player.x, this.player.y - 10, '#38BDF8', 180);
+          this.spawnRingParticle(this.player.x, this.player.y - 10, '#34D399', 180);
           const sweepDmg = Math.round(
             companionDamageAtLevel('drone', this.droneLevel, this.difficulty) * 2.8 * companionDmgMult
           );
           for (let pIdx = this.projectiles.length - 1; pIdx >= 0; pIdx--) {
             const b = this.projectiles[pIdx];
             if (!b.fromPlayer && Math.hypot(b.x - this.player.x, b.y - this.player.y) <= 185) {
-              this.spawnSparkBurst(b.x, b.y, '#38BDF8', 2);
+              this.spawnSparkBurst(b.x, b.y, '#34D399', 2);
               this.projectiles.splice(pIdx, 1);
             }
           }
@@ -2962,9 +2962,10 @@ export class GameEngine {
               vx: Math.cos(ang) * 700,
               vy: Math.sin(ang) * 700,
               radius: 3.5,
-              color: '#38BDF8',
-              glow: '#0284C7',
+              color: '#34D399',
+              glow: '#059669',
               fromPlayer: true,
+              source: 'drone',
               angle: ang,
               damage: dmg,
               crit: Math.random() < 0.12 + this.attributes.crit * 0.015,
@@ -3037,8 +3038,8 @@ export class GameEngine {
         if (tIdx !== -1) {
           this.robotDog.pounceCooldown = 7.5 * companionCdMult;
           soundEngine.playDogPounce();
-          this.spawnSparkBurst(dogTarget.x, dogTarget.y - 10, '#FBBF24', 12);
-          this.spawnRingParticle(dogTarget.x, dogTarget.y, '#F59E0B', 42);
+          this.spawnSparkBurst(dogTarget.x, dogTarget.y - 10, '#E879F9', 12);
+          this.spawnRingParticle(dogTarget.x, dogTarget.y, '#C026D3', 42);
           dogTarget.stunTimer = Math.max(dogTarget.stunTimer ?? 0, dogTarget.isBoss ? 0.9 : 1.6);
           const pounceDmg = Math.round(
             companionDamageAtLevel('dog', this.dogLevel, this.difficulty) * 3.5 * companionDmgMult
@@ -3051,8 +3052,8 @@ export class GameEngine {
       if (this.dogLevel >= 50 && this.robotDog.howlCooldown <= 0) {
         this.robotDog.howlCooldown = 13.0 * companionCdMult;
         soundEngine.playDogPounce();
-        this.spawnRingParticle(this.robotDog.x, this.robotDog.y, '#FDE047', 240);
-        this.spawnDamageText(this.robotDog.x, this.robotDog.y - 34, 'K9: HÚ ĐÁNH DẤU (+30% ST)!', '#FDE047', false);
+        this.spawnRingParticle(this.robotDog.x, this.robotDog.y, '#E879F9', 240);
+        this.spawnDamageText(this.robotDog.x, this.robotDog.y - 34, 'K9: HÚ ĐÁNH DẤU (+30% ST)!', '#E879F9', false);
         for (const e of this.enemies) {
           if (Math.hypot(e.x - this.robotDog.x, e.y - this.robotDog.y) <= 260) {
             e.markedTimer = 5.0;
@@ -3081,9 +3082,10 @@ export class GameEngine {
             vx: Math.cos(ang) * 630,
             vy: Math.sin(ang) * 630,
             radius: 3.5,
-            color: '#FBBF24',
-            glow: '#EA580C',
+            color: '#E879F9',
+            glow: '#A21CAF',
             fromPlayer: true,
+            source: 'dog',
             angle: ang,
             damage: dmg,
             crit: Math.random() < 0.14 + this.attributes.crit * 0.015,

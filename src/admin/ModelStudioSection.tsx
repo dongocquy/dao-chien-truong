@@ -102,6 +102,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
   const [detectedClips, setDetectedClips] = useState<string[]>([]);
   const [previewMetrics, setPreviewMetrics] = useState<ModelPreviewMetrics | null>(null);
   const [showSizeGuide, setShowSizeGuide] = useState<boolean>(true);
+  const [previewDefault, setPreviewDefault] = useState<boolean>(false);
   const [guideOpen, setGuideOpen] = useState<boolean>(true);
 
   // Asset library & browser-side GLB optimizer state
@@ -180,6 +181,7 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
     setTripoPrompt(selectedMeta.suggestedPrompt);
     setDetectedClips([]);
     setPreviewMetrics(null);
+    setPreviewDefault(false);
     setPreviewMotion('idle');
     if (slotConfig.tripoTaskId) {
       setTripoTaskIdInput(slotConfig.tripoTaskId);
@@ -613,18 +615,19 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                   config={slotConfig}
                   motion={previewMotion}
                   showSizeGuide={showSizeGuide}
+                  previewDefault={previewDefault}
                   onClipsDetected={setDetectedClips}
                   onMetricsDetected={setPreviewMetrics}
                 />
 
-                {/* Live 3D Design Size Readout + Wireframe Guide Toggle */}
+                {/* Live 3D Design Size Readout + Wireframe Guide & Default Compare Toggles */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border border-slate-800 bg-[#0B1117] px-2.5 py-1.5 text-[11px]">
                   <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-slate-300">
                     <Ruler className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                     {previewMetrics ? (
                       <>
                         <span>
-                          Thực tế:{' '}
+                          {previewMetrics.isDefaultPreview ? 'Mô hình gốc:' : 'GLB thực tế:'}{' '}
                           <strong className="text-white">
                             C {previewMetrics.height}m × R {previewMetrics.width}m × S {previewMetrics.depth}m
                           </strong>
@@ -644,15 +647,28 @@ export const ModelStudioSection: React.FC<ModelStudioSectionProps> = ({
                       </span>
                     )}
                   </div>
-                  <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showSizeGuide}
-                      onChange={(e) => setShowSizeGuide(e.target.checked)}
-                      className="accent-sky-400"
-                    />
-                    Khung chuẩn 3D
-                  </label>
+                  <div className="flex items-center gap-3">
+                    {slotConfig.modelUrl && (
+                      <label className="flex items-center gap-1.5 text-[11px] text-amber-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={previewDefault}
+                          onChange={(e) => setPreviewDefault(e.target.checked)}
+                          className="accent-amber-400"
+                        />
+                        So sánh mô hình gốc
+                      </label>
+                    )}
+                    <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showSizeGuide}
+                        onChange={(e) => setShowSizeGuide(e.target.checked)}
+                        className="accent-sky-400"
+                      />
+                      Khung chuẩn 3D
+                    </label>
+                  </div>
                 </div>
 
                 {selectedMeta.supportsRig && (

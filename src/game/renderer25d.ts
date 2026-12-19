@@ -113,6 +113,7 @@ export interface RenderProjectile {
   color: string;
   glow: string;
   fromPlayer: boolean;
+  source?: 'player' | 'drone' | 'dog' | 'enemy';
   isLaser?: boolean;
   angle: number;
 }

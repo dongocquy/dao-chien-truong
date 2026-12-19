@@ -583,7 +583,7 @@ export function buildDroneModel(shadowTex: THREE.Texture): CompanionDroneRig {
 
   const muzzleFlash = new THREE.Mesh(
     new THREE.SphereGeometry(0.14, 6, 6),
-    new THREE.MeshBasicMaterial({ color: 0x7dd3fc })
+    new THREE.MeshBasicMaterial({ color: 0x34d399 })
   );
   muzzleFlash.position.set(0, -0.18, 0.52);
   muzzleFlash.visible = false;
@@ -656,7 +656,7 @@ export function buildRobotDogModel(shadowTex: THREE.Texture): RobotDogRig {
 
   const muzzleFlash = new THREE.Mesh(
     new THREE.SphereGeometry(0.14, 6, 6),
-    new THREE.MeshBasicMaterial({ color: 0xfde047 })
+    new THREE.MeshBasicMaterial({ color: 0xe879f9 })
   );
   muzzleFlash.position.set(0, 0.04, 0.62);
   muzzleFlash.visible = false;

@@ -72,7 +72,7 @@ function npcIdToSlotId(npcId: string): ModelSlotId {
   return 'npc_commander';
 }
 
-function propKindToSlotId(kind: WorldProp['kind']): ModelSlotId {
+function propKindToSlotId(kind: WorldProp['kind']): ModelSlotId | null {
   if (
     kind === 'rock_moss' ||
     kind === 'rock_desert' ||
@@ -87,14 +87,15 @@ function propKindToSlotId(kind: WorldProp['kind']): ModelSlotId {
     kind === 'steel_pylon' ||
     kind === 'tent_cmd' ||
     kind === 'tent_forge' ||
-    kind === 'tent_med' ||
-    kind === 'lamp' ||
-    kind === 'campfire'
+    kind === 'tent_med'
   ) {
     return 'prop_building';
   }
   if (kind === 'wreck' || kind === 'stump') {
     return 'prop_crate';
+  }
+  if (kind === 'campfire' || kind === 'lamp' || kind === 'bush' || kind === 'flower_patch') {
+    return null;
   }
   return 'prop_tree';
 }
@@ -566,10 +567,14 @@ export class SceneRenderer3D {
 
   private createPropObject(kind: WorldProp['kind'], seed: number): THREE.Object3D {
     const slotId = propKindToSlotId(kind);
-    const custom = customModelRegistry.tryCreateInstance(slotId);
+    const custom = slotId ? customModelRegistry.tryCreateInstance(slotId) : null;
     if (custom) {
-      // Deterministic yaw variation so forests/rocks look natural
-      custom.root.rotation.y = ((seed * 137.5) % 360) * (Math.PI / 180);
+      if (kind === 'tent_cmd' || kind === 'tent_forge' || kind === 'tent_med') {
+        custom.root.rotation.y = 0;
+      } else {
+        // Deterministic yaw variation so forests/rocks look natural
+        custom.root.rotation.y = ((seed * 137.5) % 360) * (Math.PI / 180);
+      }
       return custom.root;
     }
     return buildWorldPropModel(kind, seed, this.textures.contactShadow);
@@ -1546,11 +1551,17 @@ export class SceneRenderer3D {
     this.projectileMesh.count = projCount;
     for (let i = 0; i < projCount; i++) {
       const b = state.projectiles[i];
-      _v1.set(b.x * WORLD_TO_3D, 1.12, b.y * WORLD_TO_3D);
+      const yHeight = b.source === 'drone' ? 1.72 : b.source === 'dog' ? 0.82 : 1.12;
+      _v1.set(b.x * WORLD_TO_3D, yHeight, b.y * WORLD_TO_3D);
       const ang = Math.atan2(b.vx, b.vy);
       _quat.setFromAxisAngle(_up, ang);
       const isLaser = Boolean(b.isLaser);
-      _scale.set(isLaser ? 1.4 : 1.0, isLaser ? 1.4 : 1.0, isLaser ? 3.2 : 1.35);
+      const isCompanion = b.source === 'drone' || b.source === 'dog';
+      _scale.set(
+        isLaser ? 1.4 : isCompanion ? 1.05 : 1.0,
+        isLaser ? 1.4 : isCompanion ? 1.05 : 1.0,
+        isLaser ? 3.2 : isCompanion ? 1.65 : 1.35
+      );
       _mat4.compose(_v1, _quat, _scale);
       this.projectileMesh.setMatrixAt(i, _mat4);
       _color.set(b.color);
