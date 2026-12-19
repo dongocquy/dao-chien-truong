@@ -224,24 +224,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
   // Audit search filter
   const [auditQuery, setAuditQuery] = useState<string>('');
 
-  const refreshAuthStatus = useCallback(async (currentToken: string | null) => {
-    setCheckingAuth(true);
-    setAuthError(null);
-    try {
-      const status = await fetchAdminAuthStatus(currentToken);
-      setAuthStatus(status);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Không thể kết nối máy chủ.');
-    } finally {
-      setCheckingAuth(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshAuthStatus(null);
-  }, [refreshAuthStatus]);
-
-  const loadWorkspaceData = useCallback(async (authToken: string) => {
+  const loadWorkspaceData = useCallback(async (authToken: string | null) => {
     setLoadingWorkspace(true);
     setFeedback(null);
     try {
@@ -262,6 +245,29 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
       setLoadingWorkspace(false);
     }
   }, []);
+
+  const refreshAuthStatus = useCallback(
+    async (currentToken: string | null) => {
+      setCheckingAuth(true);
+      setAuthError(null);
+      try {
+        const status = await fetchAdminAuthStatus(currentToken);
+        setAuthStatus(status);
+        if (status.authenticated) {
+          await loadWorkspaceData(currentToken);
+        }
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Không thể kết nối máy chủ.');
+      } finally {
+        setCheckingAuth(false);
+      }
+    },
+    [loadWorkspaceData]
+  );
+
+  useEffect(() => {
+    void refreshAuthStatus(null);
+  }, [refreshAuthStatus]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -313,8 +319,10 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
     }
   };
 
+  const isAuthenticated = Boolean(authStatus?.authenticated);
+
   const handleLogout = async () => {
-    if (token) {
+    if (isAuthenticated || token) {
       await logoutAdmin(token);
     }
     setToken(null);
@@ -330,7 +338,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
   }, [envelope, draft]);
 
   const handleSaveConfig = async () => {
-    if (!token) return;
+    if (!isAuthenticated) return;
     setSaving(true);
     setFeedback(null);
     try {
@@ -356,7 +364,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
   };
 
   const handleResetDefault = async () => {
-    if (!token) return;
+    if (!isAuthenticated) return;
     setSaving(true);
     setFeedback(null);
     try {
@@ -382,7 +390,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
   };
 
   const handleRestoreAudit = async (auditId: number) => {
-    if (!token) return;
+    if (!isAuthenticated) return;
     setSaving(true);
     setFeedback(null);
     try {
@@ -408,7 +416,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
+    if (!isAuthenticated) return;
     if (newPwd.length < 8) {
       setFeedback({ kind: 'error', text: 'Mật khẩu mới cần tối thiểu 8 ký tự.' });
       return;
@@ -469,7 +477,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
     );
   }
 
-  if (!token || !authStatus?.authenticated) {
+  if (!isAuthenticated) {
     const isSetup = Boolean(authStatus?.needsSetup);
     return (
       <div className="flex min-h-screen flex-col bg-[#0B1117] text-slate-100">
@@ -1743,9 +1751,9 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
               )}
 
               {/* SECTION 5C: 3D MODEL ASSET STUDIO (TRIPO & LOCAL GLB) */}
-              {activeSection === 'models3d' && token && (
+              {activeSection === 'models3d' && isAuthenticated && (
                 <ModelStudioSection
-                  token={token}
+                  token={token ?? ''}
                   draft={draft}
                   setDraft={setDraft}
                   onFeedback={setFeedback}

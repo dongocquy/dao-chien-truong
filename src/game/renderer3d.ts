@@ -67,9 +67,17 @@ function enemyKindToSlotId(kind: EnemyKind): ModelSlotId {
   }
 }
 
-function npcIdToSlotId(npcId: string): ModelSlotId {
-  if (npcId.includes('armorer')) return 'npc_armorer';
-  if (npcId.includes('medic')) return 'npc_medic';
+function npcIdToSlotId(npcId: string, role?: string): ModelSlotId {
+  const key = `${npcId} ${role ?? ''}`.toLowerCase();
+  if (
+    key.includes('armorer') ||
+    key.includes('weaponsmith') ||
+    key.includes('forge') ||
+    key.includes('smith')
+  ) {
+    return 'npc_armorer';
+  }
+  if (key.includes('medic')) return 'npc_medic';
   return 'npc_commander';
 }
 
@@ -300,6 +308,7 @@ export class SceneRenderer3D {
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -721,7 +730,7 @@ export class SceneRenderer3D {
     for (const npc of NPCS) {
       const container = this.npcModels.get(npc.id);
       if (!container) continue;
-      const slotId = npcIdToSlotId(npc.id);
+      const slotId = npcIdToSlotId(npc.id, npc.role);
       const desiredSig = customModelRegistry.getSlotSignature(slotId);
       const existing = this.customNpcModels.get(npc.id) ?? null;
 

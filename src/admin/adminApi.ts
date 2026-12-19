@@ -32,8 +32,20 @@ function authHeaders(token: string | null): HeadersInit {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   };
-  if (token) {
+  if (token && token.trim().length > 0) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function binaryAuthHeaders(token: string | null): HeadersInit {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/octet-stream',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (token && token.trim().length > 0) {
     headers.Authorization = `Bearer ${token}`;
   }
   return headers;
@@ -43,6 +55,7 @@ export async function fetchAdminAuthStatus(token: string | null): Promise<AdminA
   const res = await fetch('/api/admin/auth/status', {
     method: 'GET',
     cache: 'no-store',
+    credentials: 'include',
     headers: authHeaders(token),
   });
   const data = await parseJsonSafe<AdminAuthStatus>(res);
@@ -55,6 +68,7 @@ export async function fetchAdminAuthStatus(token: string | null): Promise<AdminA
 export async function setupInitialAdminPassword(password: string): Promise<AdminLoginResponse> {
   const res = await fetch('/api/admin/auth/setup', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(null),
     body: JSON.stringify({ password }),
   });
@@ -68,6 +82,7 @@ export async function setupInitialAdminPassword(password: string): Promise<Admin
 export async function loginAdmin(password: string): Promise<AdminLoginResponse> {
   const res = await fetch('/api/admin/auth/login', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(null),
     body: JSON.stringify({ password }),
   });
@@ -78,20 +93,22 @@ export async function loginAdmin(password: string): Promise<AdminLoginResponse> 
   return data;
 }
 
-export async function logoutAdmin(token: string): Promise<void> {
+export async function logoutAdmin(token: string | null): Promise<void> {
   await fetch('/api/admin/auth/logout', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
   }).catch(() => {});
 }
 
 export async function changeAdminPassword(
-  token: string,
+  token: string | null,
   currentPassword: string,
   newPassword: string
 ): Promise<{ ok: boolean; token: string; expiresAt: number }> {
   const res = await fetch('/api/admin/auth/password', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
     body: JSON.stringify({ currentPassword, newPassword }),
   });
@@ -102,10 +119,11 @@ export async function changeAdminPassword(
   return data;
 }
 
-export async function fetchAdminConfig(token: string): Promise<SystemConfigEnvelope> {
+export async function fetchAdminConfig(token: string | null): Promise<SystemConfigEnvelope> {
   const res = await fetch('/api/admin/config', {
     method: 'GET',
     cache: 'no-store',
+    credentials: 'include',
     headers: authHeaders(token),
   });
   const data = await parseJsonSafe<SystemConfigEnvelope>(res);
@@ -116,12 +134,13 @@ export async function fetchAdminConfig(token: string): Promise<SystemConfigEnvel
 }
 
 export async function saveAdminConfig(
-  token: string,
+  token: string | null,
   config: SystemConfig,
   note?: string
 ): Promise<SystemConfigEnvelope> {
   const res = await fetch('/api/admin/config', {
     method: 'PUT',
+    credentials: 'include',
     headers: authHeaders(token),
     body: JSON.stringify({ config, note }),
   });
@@ -132,9 +151,10 @@ export async function saveAdminConfig(
   return data;
 }
 
-export async function resetAdminConfig(token: string): Promise<SystemConfigEnvelope> {
+export async function resetAdminConfig(token: string | null): Promise<SystemConfigEnvelope> {
   const res = await fetch('/api/admin/config/reset', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
   });
   const data = await parseJsonSafe<SystemConfigEnvelope>(res);
@@ -144,10 +164,11 @@ export async function resetAdminConfig(token: string): Promise<SystemConfigEnvel
   return data;
 }
 
-export async function fetchAdminAudit(token: string, limit = 40): Promise<AuditLogEntry[]> {
+export async function fetchAdminAudit(token: string | null, limit = 40): Promise<AuditLogEntry[]> {
   const res = await fetch(`/api/admin/audit?limit=${encodeURIComponent(limit)}`, {
     method: 'GET',
     cache: 'no-store',
+    credentials: 'include',
     headers: authHeaders(token),
   });
   const data = await parseJsonSafe<{ entries: AuditLogEntry[] }>(res);
@@ -158,11 +179,12 @@ export async function fetchAdminAudit(token: string, limit = 40): Promise<AuditL
 }
 
 export async function restoreAdminAudit(
-  token: string,
+  token: string | null,
   auditId: number
 ): Promise<SystemConfigEnvelope> {
   const res = await fetch(`/api/admin/audit/${encodeURIComponent(auditId)}/restore`, {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
   });
   const data = await parseJsonSafe<SystemConfigEnvelope>(res);
@@ -181,10 +203,11 @@ export interface TripoTaskStatus {
   error?: string;
 }
 
-export async function fetchModelAssets(token: string): Promise<StoredModelAssetSummary[]> {
+export async function fetchModelAssets(token: string | null): Promise<StoredModelAssetSummary[]> {
   const res = await fetch('/api/admin/assets', {
     method: 'GET',
     cache: 'no-store',
+    credentials: 'include',
     headers: authHeaders(token),
   });
   const data = await parseJsonSafe<{ assets: StoredModelAssetSummary[] }>(res);
@@ -195,7 +218,7 @@ export async function fetchModelAssets(token: string): Promise<StoredModelAssetS
 }
 
 export async function uploadLocalModelAsset(
-  token: string,
+  token: string | null,
   file: File,
   customName?: string,
   onProgress?: (pct: number) => void
@@ -221,6 +244,7 @@ export async function uploadLocalModelAsset(
   // Step 1: Initialize chunked upload session
   const initRes = await fetch('/api/admin/assets/upload/init', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
     body: JSON.stringify({ name: displayName, byteSize: file.size }),
   });
@@ -245,10 +269,8 @@ export async function uploadLocalModelAsset(
       `/api/admin/assets/upload/${encodeURIComponent(assetId)}/chunk/${index}`,
       {
         method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/octet-stream',
-        },
+        credentials: 'include',
+        headers: binaryAuthHeaders(token),
         body: chunkBuf,
       }
     );
@@ -284,6 +306,7 @@ export async function uploadLocalModelAsset(
       `/api/admin/assets/upload/${encodeURIComponent(assetId)}/complete`,
       {
         method: 'POST',
+        credentials: 'include',
         headers: authHeaders(token),
       }
     );
@@ -300,9 +323,10 @@ export async function uploadLocalModelAsset(
   }
 }
 
-export async function deleteModelAssetApi(token: string, assetId: string): Promise<void> {
+export async function deleteModelAssetApi(token: string | null, assetId: string): Promise<void> {
   const res = await fetch(`/api/admin/assets/${encodeURIComponent(assetId)}`, {
     method: 'DELETE',
+    credentials: 'include',
     headers: authHeaders(token),
   });
   const data = await parseJsonSafe<{ ok: boolean }>(res);
@@ -322,12 +346,13 @@ export interface ReplaceModelAssetResponse {
 }
 
 export async function replaceModelAssetApi(
-  token: string,
+  token: string | null,
   oldAssetId: string,
   newAssetId: string
 ): Promise<ReplaceModelAssetResponse> {
   const res = await fetch(`/api/admin/assets/${encodeURIComponent(oldAssetId)}/replace`, {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
     body: JSON.stringify({ newAssetId }),
   });
@@ -346,12 +371,13 @@ export interface RenameModelAssetResponse {
 }
 
 export async function renameModelAssetApi(
-  token: string,
+  token: string | null,
   assetId: string,
   name: string
 ): Promise<RenameModelAssetResponse> {
   const res = await fetch(`/api/admin/assets/${encodeURIComponent(assetId)}`, {
     method: 'PATCH',
+    credentials: 'include',
     headers: authHeaders(token),
     body: JSON.stringify({ name }),
   });
@@ -362,10 +388,11 @@ export async function renameModelAssetApi(
   return data;
 }
 
-export async function fetchTripoStatus(token: string): Promise<{ configured: boolean }> {
+export async function fetchTripoStatus(token: string | null): Promise<{ configured: boolean }> {
   const res = await fetch('/api/admin/tripo/status', {
     method: 'GET',
     cache: 'no-store',
+    credentials: 'include',
     headers: authHeaders(token),
   });
   const data = await parseJsonSafe<{ configured: boolean }>(res);
@@ -376,12 +403,13 @@ export async function fetchTripoStatus(token: string): Promise<{ configured: boo
 }
 
 export async function startTripoGenerate(
-  token: string,
+  token: string | null,
   prompt: string,
   modelVersion = 'v3.1-20260211'
 ): Promise<{ taskId: string }> {
   const res = await fetch('/api/admin/tripo/generate', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
     body: JSON.stringify({ prompt, modelVersion }),
   });
@@ -393,12 +421,13 @@ export async function startTripoGenerate(
 }
 
 export async function startTripoRig(
-  token: string,
+  token: string | null,
   inputTaskId: string,
   rigType: 'biped' | 'quadruped' = 'biped'
 ): Promise<{ taskId: string }> {
   const res = await fetch('/api/admin/tripo/rig', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
     body: JSON.stringify({ inputTaskId, rigType }),
   });
@@ -410,12 +439,13 @@ export async function startTripoRig(
 }
 
 export async function startTripoRetarget(
-  token: string,
+  token: string | null,
   rigTaskId: string,
   presets: string[]
 ): Promise<{ taskId: string }> {
   const res = await fetch('/api/admin/tripo/retarget', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
     body: JSON.stringify({ rigTaskId, presets }),
   });
@@ -426,10 +456,11 @@ export async function startTripoRetarget(
   return { taskId: data.taskId };
 }
 
-export async function pollTripoTask(token: string, taskId: string): Promise<TripoTaskStatus> {
+export async function pollTripoTask(token: string | null, taskId: string): Promise<TripoTaskStatus> {
   const res = await fetch(`/api/admin/tripo/task/${encodeURIComponent(taskId)}`, {
     method: 'GET',
     cache: 'no-store',
+    credentials: 'include',
     headers: authHeaders(token),
   });
   const data = await parseJsonSafe<{ task: TripoTaskStatus }>(res);
@@ -440,12 +471,13 @@ export async function pollTripoTask(token: string, taskId: string): Promise<Trip
 }
 
 export async function importTripoTaskToLibrary(
-  token: string,
+  token: string | null,
   taskId: string,
   name: string
 ): Promise<StoredModelAssetSummary> {
   const res = await fetch('/api/admin/tripo/import', {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(token),
     body: JSON.stringify({ taskId, name }),
   });

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Camera,
   Cpu,
   Crosshair,
   DoorOpen,
@@ -15,8 +16,10 @@ import {
   Shield,
   Snowflake,
   Sparkles,
+  Square,
   Swords,
   Timer,
+  Video,
   Volume2,
   VolumeX,
   Wind,
@@ -63,6 +66,10 @@ interface CombatHudProps {
   world: EarthWorld | null;
   toasts: ToastMessage[];
   muted: boolean;
+  isRecording: boolean;
+  recordSeconds: number;
+  onTakeScreenshot: () => void;
+  onToggleRecord: () => void;
   onToggleMute: () => void;
   onPause: () => void;
   onOpenCharacter: () => void;
@@ -80,6 +87,13 @@ interface CombatHudProps {
   onJoystickMove: (dx: number, dy: number) => void;
   onCameraLook: (deltaYaw: number, deltaPitch: number) => void;
   onManualFireChange: (down: boolean) => void;
+}
+
+function formatRecordDuration(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 function tileRadarColor(tile: TileType): string {
@@ -154,6 +168,10 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   world,
   toasts,
   muted,
+  isRecording,
+  recordSeconds,
+  onTakeScreenshot,
+  onToggleRecord,
   onToggleMute,
   onPause,
   onOpenCharacter,
@@ -825,62 +843,106 @@ export const CombatHud: React.FC<CombatHudProps> = ({
             <div className="flex flex-1 justify-center px-2">{centerAlerts}</div>
           )}
 
-          {/* TOP-RIGHT: 2x2 Utility Icons + Square Tactical Radar */}
+          {/* TOP-RIGHT: 3x2 Utility Icons (incl. Screenshot & Record) + Square Tactical Radar */}
           <div className="pointer-events-auto flex items-start gap-1.5">
-            <div className="grid grid-cols-2 gap-1">
-              <button
-                type="button"
-                onClick={onOpenCharacter}
-                className={`relative flex items-center justify-center border border-amber-500/60 bg-[#0F1419]/90 text-amber-300 hover:bg-amber-950/80 active:scale-95 cursor-pointer ${
-                  isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                }`}
-                title="Xưởng Trang Bị, Nâng Cấp & Chiến Công (C)"
-                aria-label="Xưởng Trang Bị"
-              >
-                <Wrench className="h-4 w-4" />
-                {workshopBadgeCount > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center bg-amber-400 px-0.5 font-mono text-[8px] font-black text-slate-950">
-                    {workshopBadgeCount}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={onOpenWorldMap}
-                className={`flex items-center justify-center border border-sky-500/60 bg-[#0F1419]/90 text-sky-300 hover:bg-sky-950/80 active:scale-95 cursor-pointer ${
-                  isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                }`}
-                title="Bản Đồ Địa Cầu & Bí Cảnh (M)"
-                aria-label="Bản Đồ Địa Cầu & Bí Cảnh"
-              >
-                <MapIcon className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onToggleMute}
-                className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-300 hover:bg-slate-800 active:scale-95 cursor-pointer ${
-                  isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                }`}
-                title={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-                aria-label="Âm thanh"
-              >
-                {muted ? (
-                  <VolumeX className="h-4 w-4 text-slate-400" />
-                ) : (
-                  <Volume2 className="h-4 w-4" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={onPause}
-                className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-200 hover:bg-slate-800 active:scale-95 cursor-pointer ${
-                  isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                }`}
-                title="Tạm dừng (Esc)"
-                aria-label="Tạm dừng"
-              >
-                <Pause className="h-4 w-4" />
-              </button>
+            <div className="flex flex-col items-end gap-1">
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onClick={onOpenCharacter}
+                  className={`relative flex items-center justify-center border border-amber-500/60 bg-[#0F1419]/90 text-amber-300 hover:bg-amber-950/80 active:scale-95 cursor-pointer ${
+                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                  }`}
+                  title="Xưởng Trang Bị, Nâng Cấp & Chiến Công (C)"
+                  aria-label="Xưởng Trang Bị"
+                >
+                  <Wrench className="h-4 w-4" />
+                  {workshopBadgeCount > 0 && (
+                    <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center bg-amber-400 px-0.5 font-mono text-[8px] font-black text-slate-950">
+                      {workshopBadgeCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenWorldMap}
+                  className={`flex items-center justify-center border border-sky-500/60 bg-[#0F1419]/90 text-sky-300 hover:bg-sky-950/80 active:scale-95 cursor-pointer ${
+                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                  }`}
+                  title="Bản Đồ Địa Cầu & Bí Cảnh (M)"
+                  aria-label="Bản Đồ Địa Cầu & Bí Cảnh"
+                >
+                  <MapIcon className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onPause}
+                  className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-200 hover:bg-slate-800 active:scale-95 cursor-pointer ${
+                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                  }`}
+                  title="Tạm dừng (Esc)"
+                  aria-label="Tạm dừng"
+                >
+                  <Pause className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onTakeScreenshot}
+                  className={`flex items-center justify-center border border-emerald-500/55 bg-[#0F1419]/90 text-emerald-300 hover:bg-emerald-950/80 active:scale-95 cursor-pointer ${
+                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                  }`}
+                  title="Chụp ảnh màn hình (.png)"
+                  aria-label="Chụp ảnh màn hình"
+                >
+                  <Camera className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleRecord}
+                  className={`flex items-center justify-center border active:scale-95 cursor-pointer ${
+                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                  } ${
+                    isRecording
+                      ? 'border-red-500 bg-red-600/90 text-white shadow-[0_0_12px_rgba(239,68,68,0.65)]'
+                      : 'border-rose-500/55 bg-[#0F1419]/90 text-rose-300 hover:bg-rose-950/80'
+                  }`}
+                  title={isRecording ? 'Dừng quay & Lưu video' : 'Quay phim gameplay (có âm thanh)'}
+                  aria-label={isRecording ? 'Dừng quay phim' : 'Quay phim gameplay'}
+                >
+                  {isRecording ? (
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  ) : (
+                    <Video className="h-4 w-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-300 hover:bg-slate-800 active:scale-95 cursor-pointer ${
+                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                  }`}
+                  title={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+                  aria-label="Âm thanh"
+                >
+                  {muted ? (
+                    <VolumeX className="h-4 w-4 text-slate-400" />
+                  ) : (
+                    <Volume2 className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+
+              {isRecording && (
+                <button
+                  type="button"
+                  onClick={onToggleRecord}
+                  className="flex items-center gap-1.5 whitespace-nowrap border border-red-500 bg-red-950/90 px-2 py-0.5 font-mono text-[10px] font-bold text-red-100 hover:bg-red-900 cursor-pointer tabular-nums"
+                  title="Nhấn để dừng quay & tải video về máy"
+                >
+                  <span className="h-2 w-2 animate-pulse bg-red-500" />
+                  <span>REC {formatRecordDuration(recordSeconds)}</span>
+                </button>
+              )}
             </div>
 
             {/* Square Tactical Radar */}

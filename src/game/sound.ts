@@ -4,6 +4,7 @@ class RetroSoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
   private noiseBuffer: AudioBuffer | null = null;
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
 
   public isMuted(): boolean {
     return this.muted;
@@ -18,8 +19,21 @@ class RetroSoundEngine {
     return this.muted;
   }
 
-  private ensureContext(): AudioContext | null {
-    if (this.muted) return null;
+  public getAudioStreamTrack(): MediaStreamTrack | null {
+    const ctx = this.ensureContext(true);
+    if (!ctx || typeof ctx.createMediaStreamDestination !== 'function') return null;
+    if (!this.recordDest) {
+      try {
+        this.recordDest = ctx.createMediaStreamDestination();
+      } catch {
+        return null;
+      }
+    }
+    return this.recordDest.stream.getAudioTracks()[0] ?? null;
+  }
+
+  private ensureContext(allowWhenMuted = false): AudioContext | null {
+    if (this.muted && !allowWhenMuted) return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
@@ -62,6 +76,9 @@ class RetroSoundEngine {
 
     osc.connect(gain);
     gain.connect(ctx.destination);
+    if (this.recordDest) {
+      gain.connect(this.recordDest);
+    }
     osc.start(t0);
     osc.stop(t0 + duration + 0.01);
   }
@@ -85,6 +102,9 @@ class RetroSoundEngine {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
+    if (this.recordDest) {
+      gain.connect(this.recordDest);
+    }
     src.start(t0);
     src.stop(t0 + duration + 0.01);
   }

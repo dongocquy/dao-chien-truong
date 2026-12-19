@@ -46,12 +46,52 @@ import {
 } from './tripo';
 import { WorkerBindings } from './types';
 
-const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const SESSION_COOKIE_NAME = 'rf_admin_session';
 let cachedDbSessionSecret: string | null = null;
 
 interface AppVariables {
   adminActor: string;
   sessionTokenHash: string;
+}
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      const raw = part.slice(idx + 1).trim();
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        return raw;
+      }
+    }
+  }
+  return null;
+}
+
+function isHttpsRequest(reqUrl: string, forwardedProto?: string): boolean {
+  if (forwardedProto && forwardedProto.toLowerCase().includes('https')) return true;
+  return reqUrl.toLowerCase().startsWith('https://');
+}
+
+function buildSessionSetCookieHeader(token: string, reqUrl: string, forwardedProto?: string): string {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const secure = isHttpsRequest(reqUrl, forwardedProto);
+  // SameSite=None; Secure; Partitioned (CHIPS) works across direct domains and HTTPS preview iframes;
+  // SameSite=Lax works cleanly on local HTTP dev servers.
+  const sameSite = secure ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax';
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/api; HttpOnly; Max-Age=${maxAgeSec}; ${sameSite}`;
+}
+
+function buildClearSessionCookieHeader(reqUrl: string, forwardedProto?: string): string {
+  const secure = isHttpsRequest(reqUrl, forwardedProto);
+  const sameSite = secure ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax';
+  return `${SESSION_COOKIE_NAME}=; Path=/api; HttpOnly; Max-Age=0; ${sameSite}`;
 }
 
 async function getSessionSecret(env: WorkerBindings): Promise<string> {
@@ -84,17 +124,17 @@ async function issueSignedSessionToken(
   return { token: fullToken, expiresAt };
 }
 
-async function verifyBearerSession(
-  authHeader: string | undefined,
+async function verifyRawSessionToken(
+  fullToken: string | null | undefined,
   env: WorkerBindings
 ): Promise<{ actor: string; tokenHash: string; expiresAt: number } | null> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const fullToken = authHeader.slice('Bearer '.length).trim();
-  const dotIdx = fullToken.lastIndexOf('.');
+  if (!fullToken) return null;
+  const trimmed = fullToken.trim();
+  const dotIdx = trimmed.lastIndexOf('.');
   if (dotIdx <= 0) return null;
 
-  const rawToken = fullToken.slice(0, dotIdx);
-  const sig = fullToken.slice(dotIdx + 1);
+  const rawToken = trimmed.slice(0, dotIdx);
+  const sig = trimmed.slice(dotIdx + 1);
   if (!rawToken || !sig) return null;
 
   const secret = await getSessionSecret(env);
@@ -110,6 +150,45 @@ async function verifyBearerSession(
     tokenHash,
     expiresAt: session.expiresAt,
   };
+}
+
+async function verifyRequestSession(
+  authHeader: string | undefined,
+  cookieHeader: string | undefined,
+  env: WorkerBindings
+): Promise<{ actor: string; tokenHash: string; expiresAt: number; viaCookie: boolean } | null> {
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    const verified = await verifyRawSessionToken(bearer, env);
+    if (verified) return { ...verified, viaCookie: false };
+  }
+  const cookieToken = parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    const verified = await verifyRawSessionToken(cookieToken, env);
+    if (verified) return { ...verified, viaCookie: true };
+  }
+  return null;
+}
+
+function isSameOriginOrCustomHeader(
+  originHeader: string | undefined,
+  forwardedHost: string | undefined,
+  hostHeader: string | undefined,
+  requestedWith: string | undefined
+): boolean {
+  if (requestedWith && requestedWith.trim().length > 0) {
+    return true;
+  }
+  if (!originHeader) return false;
+  try {
+    const originHost = new URL(originHeader).host.toLowerCase();
+    const expectedHosts = [forwardedHost, hostHeader]
+      .filter((h): h is string => Boolean(h))
+      .flatMap((h) => h.split(',').map((part) => part.trim().toLowerCase()));
+    return expectedHosts.includes(originHost);
+  } catch {
+    return false;
+  }
 }
 
 export function createApiApp() {
@@ -190,11 +269,15 @@ export function createApiApp() {
     });
   });
 
-  // Admin auth status check (also checks if caller's Bearer token is currently valid)
+  // Admin auth status check (supports both HttpOnly session cookie and Bearer token)
   app.get('/admin/auth/status', async (c) => {
     const envPass = getEnvAdminPassword(c.env);
     const stored = await getAdminCredential(c.env.DB);
-    const session = await verifyBearerSession(c.req.header('Authorization'), c.env);
+    const session = await verifyRequestSession(
+      c.req.header('Authorization'),
+      c.req.header('Cookie'),
+      c.env
+    );
 
     return c.json({
       hasEnvPassword: Boolean(envPass),
@@ -234,6 +317,10 @@ export function createApiApp() {
     }
 
     const session = await issueSignedSessionToken(c.env, 'admin');
+    c.header(
+      'Set-Cookie',
+      buildSessionSetCookieHeader(session.token, c.req.url, c.req.header('X-Forwarded-Proto'))
+    );
     return c.json({
       ok: true,
       token: session.token,
@@ -277,6 +364,10 @@ export function createApiApp() {
     }
 
     const session = await issueSignedSessionToken(c.env, 'admin');
+    c.header(
+      'Set-Cookie',
+      buildSessionSetCookieHeader(session.token, c.req.url, c.req.header('X-Forwarded-Proto'))
+    );
     return c.json({
       ok: true,
       token: session.token,
@@ -296,9 +387,28 @@ export function createApiApp() {
       return next();
     }
 
-    const session = await verifyBearerSession(c.req.header('Authorization'), c.env);
+    const session = await verifyRequestSession(
+      c.req.header('Authorization'),
+      c.req.header('Cookie'),
+      c.env
+    );
     if (!session) {
       return c.json({ error: 'Phiên đăng nhập hết hạn hoặc chưa xác thực.' }, 401);
+    }
+
+    const method = c.req.method.toUpperCase();
+    const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    if (
+      session.viaCookie &&
+      isMutating &&
+      !isSameOriginOrCustomHeader(
+        c.req.header('Origin'),
+        c.req.header('X-Forwarded-Host'),
+        c.req.header('Host'),
+        c.req.header('X-Requested-With')
+      )
+    ) {
+      return c.json({ error: 'Yêu cầu không hợp lệ (kiểm tra nguồn gốc phiên thất bại).' }, 403);
     }
 
     c.set('adminActor', session.actor);
@@ -309,6 +419,10 @@ export function createApiApp() {
   app.post('/admin/auth/logout', async (c) => {
     const tokenHash = c.get('sessionTokenHash');
     await deleteAdminSession(c.env.DB, tokenHash);
+    c.header(
+      'Set-Cookie',
+      buildClearSessionCookieHeader(c.req.url, c.req.header('X-Forwarded-Proto'))
+    );
     return c.json({ ok: true });
   });
 
@@ -345,6 +459,10 @@ export function createApiApp() {
     await updateAdminCredential(c.env.DB, hash, salt);
     await clearAllAdminSessions(c.env.DB);
     const fresh = await issueSignedSessionToken(c.env, c.get('adminActor'));
+    c.header(
+      'Set-Cookie',
+      buildSessionSetCookieHeader(fresh.token, c.req.url, c.req.header('X-Forwarded-Proto'))
+    );
 
     return c.json({
       ok: true,

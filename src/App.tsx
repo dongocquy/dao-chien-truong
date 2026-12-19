@@ -17,6 +17,7 @@ import {
   loadStoredDifficulty,
 } from './game/data';
 import { GameEngine } from './game/engine';
+import { captureGameScreenshot, GameVideoRecorder } from './game/mediaCapture';
 import { soundEngine } from './game/sound';
 import {
   fetchLatestSystemConfig,
@@ -44,12 +45,16 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [muted, setMuted] = useState<boolean>(false);
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [recordSeconds, setRecordSeconds] = useState<number>(0);
+  const [shutterFlash, setShutterFlash] = useState<boolean>(false);
   const [configEnvelope, setConfigEnvelope] = useState<SystemConfigEnvelope>(() =>
     getActiveSystemConfigEnvelope()
   );
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
+  const recorderRef = useRef<GameVideoRecorder | null>(null);
   const lastAppliedDmRef = useRef(computeDifficultyFromConfig(getActiveSystemConfigEnvelope().config));
 
   const pushToast = useCallback((toast: ToastMessage) => {
@@ -172,6 +177,71 @@ export default function App() {
     setMuted(next);
   }, []);
 
+  const handleTakeScreenshot = useCallback(async () => {
+    setShutterFlash(true);
+    window.setTimeout(() => setShutterFlash(false), 140);
+    const res = await captureGameScreenshot(viewportRef.current);
+    pushToast({
+      id: Date.now() + Math.floor(Math.random() * 1000),
+      text: res.ok
+        ? 'Đã chụp & tải xuống ảnh màn hình (.png).'
+        : res.error || 'Không thể chụp ảnh màn hình.',
+      tone: res.ok ? 'reward' : 'warning',
+    });
+  }, [pushToast]);
+
+  const handleToggleRecord = useCallback(async () => {
+    const existing = recorderRef.current;
+    if (existing && existing.isRecording()) {
+      setIsRecording(false);
+      setRecordSeconds(0);
+      const saved = await existing.stop();
+      if (saved) {
+        const sizeMb = (saved.byteSize / (1024 * 1024)).toFixed(2);
+        pushToast({
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          text: `Đã lưu video quay màn hình (${saved.durationSec}s · ${sizeMb} MB).`,
+          tone: 'reward',
+        });
+      } else {
+        pushToast({
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          text: 'Đã dừng quay video.',
+          tone: 'info',
+        });
+      }
+      return;
+    }
+
+    const recorder = existing ?? new GameVideoRecorder();
+    recorderRef.current = recorder;
+    const started = recorder.start(viewportRef.current, (sec) => {
+      setRecordSeconds(sec);
+    });
+    if (!started.ok) {
+      pushToast({
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        text: started.error || 'Không thể bắt đầu quay phim.',
+        tone: 'warning',
+      });
+      return;
+    }
+    setRecordSeconds(0);
+    setIsRecording(true);
+    pushToast({
+      id: Date.now() + Math.floor(Math.random() * 1000),
+      text: 'Đang quay phim chiến trường (kèm âm thanh game)...',
+      tone: 'info',
+    });
+  }, [pushToast]);
+
+  useEffect(() => {
+    return () => {
+      recorderRef.current?.destroy();
+      recorderRef.current = null;
+    };
+  }, []);
+
   const handleStartNew = useCallback(() => {
     if (configEnvelope.config.general.maintenanceMode) return;
     void tryLockLandscape(false);
@@ -195,6 +265,11 @@ export default function App() {
   }, [configEnvelope.config.general.maintenanceMode]);
 
   const handleReturnToTitle = useCallback(() => {
+    if (recorderRef.current?.isRecording()) {
+      void recorderRef.current.stop();
+      setIsRecording(false);
+      setRecordSeconds(0);
+    }
     if (engineRef.current) {
       engineRef.current.saveNow();
       setSavedGame(engineRef.current.getSaveState());
@@ -233,12 +308,24 @@ export default function App() {
           className="relative block h-full w-full touch-none cursor-crosshair select-none"
         />
 
+        {shutterFlash && (
+          <div className="pointer-events-none fixed inset-0 z-40 bg-white/75" />
+        )}
+
         {hud && (
           <CombatHud
             hud={hud}
             world={engineRef.current?.world ?? null}
             toasts={toasts}
             muted={muted}
+            isRecording={isRecording}
+            recordSeconds={recordSeconds}
+            onTakeScreenshot={() => {
+              void handleTakeScreenshot();
+            }}
+            onToggleRecord={() => {
+              void handleToggleRecord();
+            }}
             onToggleMute={handleToggleMute}
             onPause={() => setScreen('PAUSED')}
             onOpenCharacter={() => setActiveModal('CHARACTER')}
