@@ -322,7 +322,6 @@ export class SceneRenderer3D {
   private overlayCtx: CanvasRenderingContext2D;
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
-  private composerTarget: THREE.WebGLRenderTarget | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private graphicsQuality: GraphicsQualityMode = 'high';
   private scene: THREE.Scene;
@@ -495,14 +494,10 @@ export class SceneRenderer3D {
     // Dynamic pooled combat PointLights (cast real explosion & weapon light onto PBR models)
     this.combatLights = new CombatLightPool(this.scene, 4);
 
-    // Selective HDR Bloom Post-Processing Pipeline (GPU only; skipped on software WebGL)
+    // Selective HDR Bloom. Do not attach an MSAA render target: on Apple GPUs
+    // Three samples that texture from the bloom/output passes and the frame comes out black.
     if (!this.isSoftwareGl) {
-      const target = new THREE.WebGLRenderTarget(this.width, this.height, {
-        type: THREE.HalfFloatType,
-        samples: isMobile ? 0 : 4,
-      });
-      this.composerTarget = target;
-      const composer = new EffectComposer(this.renderer, target);
+      const composer = new EffectComposer(this.renderer);
       composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       composer.setSize(this.width, this.height);
       composer.addPass(new RenderPass(this.scene, this.camera));
@@ -2321,7 +2316,6 @@ export class SceneRenderer3D {
     for (const m of this.pickupRingMats) m.dispose();
     this.bloomPass?.dispose();
     this.composer?.dispose();
-    this.composerTarget?.dispose();
     this.terrainMaterials.dispose();
     this.textures.terrain.dispose();
     this.textures.caveFloor.dispose();
