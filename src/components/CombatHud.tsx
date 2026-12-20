@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   BookOpen,
   Camera,
   Cpu,
@@ -200,7 +201,27 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   const lookLastPosRef = useRef<{ x: number; y: number } | null>(null);
   const [firingHeld, setFiringHeld] = useState(false);
   const [skillInspectorOpen, setSkillInspectorOpen] = useState(false);
+  const [showPerfMonitor, setShowPerfMonitor] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('ec_show_perf') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [perfExpanded, setPerfExpanded] = useState(false);
   const { isTouchOrCompact, isNarrowPortrait } = useViewportLayout();
+
+  const togglePerfMonitor = () => {
+    setShowPerfMonitor((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('ec_show_perf', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const radarSize = isNarrowPortrait ? 64 : isTouchOrCompact ? 76 : 112;
 
@@ -848,158 +869,246 @@ export const CombatHud: React.FC<CombatHudProps> = ({
             <div className="flex flex-1 justify-center px-2">{centerAlerts}</div>
           )}
 
-          {/* TOP-RIGHT: 3x2 Utility Icons (incl. Screenshot & Record) + Square Tactical Radar */}
-          <div className="pointer-events-auto flex items-start gap-1.5">
-            <div className="flex flex-col items-end gap-1">
-              <div className="grid grid-cols-3 gap-1">
-                <button
-                  type="button"
-                  onClick={onOpenCharacter}
-                  className={`relative flex items-center justify-center border border-amber-500/60 bg-[#0F1419]/90 text-amber-300 hover:bg-amber-950/80 active:scale-95 cursor-pointer ${
-                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                  }`}
-                  title="Xưởng Trang Bị, Nâng Cấp & Chiến Công (C)"
-                  aria-label="Xưởng Trang Bị"
-                >
-                  <Wrench className="h-4 w-4" />
-                  {workshopBadgeCount > 0 && (
-                    <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center bg-amber-400 px-0.5 font-mono text-[8px] font-black text-slate-950">
-                      {workshopBadgeCount}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenWorldMap}
-                  className={`flex items-center justify-center border border-sky-500/60 bg-[#0F1419]/90 text-sky-300 hover:bg-sky-950/80 active:scale-95 cursor-pointer ${
-                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                  }`}
-                  title="Bản Đồ Địa Cầu & Bí Cảnh (M)"
-                  aria-label="Bản Đồ Địa Cầu & Bí Cảnh"
-                >
-                  <MapIcon className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onPause}
-                  className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-200 hover:bg-slate-800 active:scale-95 cursor-pointer ${
-                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                  }`}
-                  title="Tạm dừng (Esc)"
-                  aria-label="Tạm dừng"
-                >
-                  <Pause className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onTakeScreenshot}
-                  className={`flex items-center justify-center border border-emerald-500/55 bg-[#0F1419]/90 text-emerald-300 hover:bg-emerald-950/80 active:scale-95 cursor-pointer ${
-                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                  }`}
-                  title="Chụp ảnh màn hình (.png)"
-                  aria-label="Chụp ảnh màn hình"
-                >
-                  <Camera className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleRecord}
-                  className={`flex items-center justify-center border active:scale-95 cursor-pointer ${
-                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                  } ${
-                    isRecording
-                      ? 'border-red-500 bg-red-600/90 text-white shadow-[0_0_12px_rgba(239,68,68,0.65)]'
-                      : 'border-rose-500/55 bg-[#0F1419]/90 text-rose-300 hover:bg-rose-950/80'
-                  }`}
-                  title={isRecording ? 'Dừng quay & Lưu video' : 'Quay phim gameplay (có âm thanh)'}
-                  aria-label={isRecording ? 'Dừng quay phim' : 'Quay phim gameplay'}
-                >
-                  {isRecording ? (
-                    <Square className="h-3.5 w-3.5 fill-current" />
-                  ) : (
-                    <Video className="h-4 w-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleGraphicsQuality}
-                  className={`flex items-center justify-center border active:scale-95 cursor-pointer ${
-                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                  } ${
-                    graphicsQuality === 'high'
-                      ? 'border-amber-400/70 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
-                      : 'border-slate-700/90 bg-[#0F1419]/90 text-slate-400 hover:bg-slate-800'
-                  }`}
-                  title={
-                    graphicsQuality === 'high'
-                      ? 'Đồ họa: Cao (Bloom + Ánh sáng động) — Nhấn để chuyển Mượt'
-                      : 'Đồ họa: Mượt (60 FPS) — Nhấn để bật Cao (Bloom)'
-                  }
-                  aria-label="Chuyển chất lượng đồ họa"
-                >
-                  <Sparkles className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleMute}
-                  className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-300 hover:bg-slate-800 active:scale-95 cursor-pointer ${
-                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
-                  }`}
-                  title={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-                  aria-label="Âm thanh"
-                >
-                  {muted ? (
-                    <VolumeX className="h-4 w-4 text-slate-400" />
-                  ) : (
-                    <Volume2 className="h-4 w-4" />
-                  )}
-                </button>
+          {/* TOP-RIGHT: Utility Icons + Square Tactical Radar + Live FPS/CPU/RAM Monitor */}
+          <div className="pointer-events-auto flex flex-col items-end gap-1">
+            <div className="flex items-start gap-1.5">
+              <div className="flex flex-col items-end gap-1">
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    onClick={onOpenCharacter}
+                    className={`relative flex items-center justify-center border border-amber-500/60 bg-[#0F1419]/90 text-amber-300 hover:bg-amber-950/80 active:scale-95 cursor-pointer ${
+                      isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                    }`}
+                    title="Xưởng Trang Bị, Nâng Cấp & Chiến Công (C)"
+                    aria-label="Xưởng Trang Bị"
+                  >
+                    <Wrench className="h-4 w-4" />
+                    {workshopBadgeCount > 0 && (
+                      <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center bg-amber-400 px-0.5 font-mono text-[8px] font-black text-slate-950">
+                        {workshopBadgeCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenWorldMap}
+                    className={`flex items-center justify-center border border-sky-500/60 bg-[#0F1419]/90 text-sky-300 hover:bg-sky-950/80 active:scale-95 cursor-pointer ${
+                      isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                    }`}
+                    title="Bản Đồ Địa Cầu & Bí Cảnh (M)"
+                    aria-label="Bản Đồ Địa Cầu & Bí Cảnh"
+                  >
+                    <MapIcon className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onPause}
+                    className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-200 hover:bg-slate-800 active:scale-95 cursor-pointer ${
+                      isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                    }`}
+                    title="Tạm dừng (Esc)"
+                    aria-label="Tạm dừng"
+                  >
+                    <Pause className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onTakeScreenshot}
+                    className={`flex items-center justify-center border border-emerald-500/55 bg-[#0F1419]/90 text-emerald-300 hover:bg-emerald-950/80 active:scale-95 cursor-pointer ${
+                      isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                    }`}
+                    title="Chụp ảnh màn hình (.png)"
+                    aria-label="Chụp ảnh màn hình"
+                  >
+                    <Camera className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleRecord}
+                    className={`flex items-center justify-center border active:scale-95 cursor-pointer ${
+                      isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                    } ${
+                      isRecording
+                        ? 'border-red-500 bg-red-600/90 text-white shadow-[0_0_12px_rgba(239,68,68,0.65)]'
+                        : 'border-rose-500/55 bg-[#0F1419]/90 text-rose-300 hover:bg-rose-950/80'
+                    }`}
+                    title={isRecording ? 'Dừng quay & Lưu video' : 'Quay phim gameplay (có âm thanh)'}
+                    aria-label={isRecording ? 'Dừng quay phim' : 'Quay phim gameplay'}
+                  >
+                    {isRecording ? (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    ) : (
+                      <Video className="h-4 w-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleGraphicsQuality}
+                    className={`flex items-center justify-center border active:scale-95 cursor-pointer ${
+                      isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                    } ${
+                      graphicsQuality === 'high'
+                        ? 'border-amber-400/70 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                        : 'border-slate-700/90 bg-[#0F1419]/90 text-slate-400 hover:bg-slate-800'
+                    }`}
+                    title={
+                      graphicsQuality === 'high'
+                        ? 'Đồ họa: Cao (Bloom + Ánh sáng động) — Nhấn để chuyển Mượt'
+                        : 'Đồ họa: Mượt (60 FPS) — Nhấn để bật Cao (Bloom)'
+                    }
+                    aria-label="Chuyển chất lượng đồ họa"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleMute}
+                    className={`flex items-center justify-center border border-slate-700/90 bg-[#0F1419]/90 text-slate-300 hover:bg-slate-800 active:scale-95 cursor-pointer ${
+                      isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                    }`}
+                    title={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+                    aria-label="Âm thanh"
+                  >
+                    {muted ? (
+                      <VolumeX className="h-4 w-4 text-slate-400" />
+                    ) : (
+                      <Volume2 className="h-4 w-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePerfMonitor}
+                    className={`flex items-center justify-center border active:scale-95 cursor-pointer ${
+                      isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                    } ${
+                      showPerfMonitor
+                        ? 'border-emerald-500/70 bg-emerald-500/18 text-emerald-300 hover:bg-emerald-500/28'
+                        : 'border-slate-700/90 bg-[#0F1419]/90 text-slate-400 hover:bg-slate-800'
+                    }`}
+                    title={showPerfMonitor ? 'Ẩn thông số FPS / CPU / RAM' : 'Hiện thông số FPS / CPU / RAM'}
+                    aria-label="Thông số hiệu năng"
+                  >
+                    <Activity className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {isRecording && (
+                  <button
+                    type="button"
+                    onClick={onToggleRecord}
+                    className="flex items-center gap-1.5 whitespace-nowrap border border-red-500 bg-red-950/90 px-2 py-0.5 font-mono text-[10px] font-bold text-red-100 hover:bg-red-900 cursor-pointer tabular-nums"
+                    title="Nhấn để dừng quay & tải video về máy"
+                  >
+                    <span className="h-2 w-2 animate-pulse bg-red-500" />
+                    <span>REC {formatRecordDuration(recordSeconds)}</span>
+                  </button>
+                )}
               </div>
 
-              {isRecording && (
-                <button
-                  type="button"
-                  onClick={onToggleRecord}
-                  className="flex items-center gap-1.5 whitespace-nowrap border border-red-500 bg-red-950/90 px-2 py-0.5 font-mono text-[10px] font-bold text-red-100 hover:bg-red-900 cursor-pointer tabular-nums"
-                  title="Nhấn để dừng quay & tải video về máy"
+              {/* Square Tactical Radar */}
+              <div
+                className="flex flex-col border border-slate-700/80 bg-[#0F1419]/90 p-1 shadow-xl"
+                style={{ width: radarSize + 10 }}
+              >
+                <div
+                  className="truncate text-center font-display text-[10px] font-bold tracking-wide uppercase leading-tight"
+                  style={{ color: hud.dungeon ? '#C084FC' : biomeMeta.color }}
+                  title={hud.dungeon ? hud.dungeon.name : hud.landmarkName}
                 >
-                  <span className="h-2 w-2 animate-pulse bg-red-500" />
-                  <span>REC {formatRecordDuration(recordSeconds)}</span>
-                </button>
-              )}
-            </div>
-
-            {/* Square Tactical Radar */}
-            <div
-              className="flex flex-col border border-slate-700/80 bg-[#0F1419]/90 p-1 shadow-xl"
-              style={{ width: radarSize + 10 }}
-            >
-              <div
-                className="truncate text-center font-display text-[10px] font-bold tracking-wide uppercase leading-tight"
-                style={{ color: hud.dungeon ? '#C084FC' : biomeMeta.color }}
-                title={hud.dungeon ? hud.dungeon.name : hud.landmarkName}
-              >
-                {hud.dungeon ? hud.dungeon.name : hud.landmarkName}
-              </div>
-              <div
-                className="relative mt-0.5 overflow-hidden border border-slate-700/90"
-                style={{ width: radarSize, height: radarSize }}
-              >
-                <canvas
-                  ref={minimapRef}
-                  width={128}
-                  height={128}
-                  className="block h-full w-full cursor-pointer"
-                  onClick={onOpenWorldMap}
-                  title="Chạm để mở Bản Đồ & Bí Cảnh (M)"
-                />
-                <div className="pointer-events-none absolute right-0 bottom-0 left-0 bg-[#0F1419]/82 px-1 py-0.5 text-center font-mono text-[8px] font-semibold text-slate-300 tabular-nums">
-                  {hud.dungeon
-                    ? `Bí Cảnh · Lv.${hud.dungeon.recommendedLevel}`
-                    : `Lv.${hud.zoneLevel} · ${hud.distanceFromBase}m`}
+                  {hud.dungeon ? hud.dungeon.name : hud.landmarkName}
+                </div>
+                <div
+                  className="relative mt-0.5 overflow-hidden border border-slate-700/90"
+                  style={{ width: radarSize, height: radarSize }}
+                >
+                  <canvas
+                    ref={minimapRef}
+                    width={128}
+                    height={128}
+                    className="block h-full w-full cursor-pointer"
+                    onClick={onOpenWorldMap}
+                    title="Chạm để mở Bản Đồ & Bí Cảnh (M)"
+                  />
+                  <div className="pointer-events-none absolute right-0 bottom-0 left-0 bg-[#0F1419]/82 px-1 py-0.5 text-center font-mono text-[8px] font-semibold text-slate-300 tabular-nums">
+                    {hud.dungeon
+                      ? `Bí Cảnh · Lv.${hud.dungeon.recommendedLevel}`
+                      : `Lv.${hud.zoneLevel} · ${hud.distanceFromBase}m`}
+                  </div>
                 </div>
               </div>
             </div>
+
+            {showPerfMonitor && hud.perf && (
+              <button
+                type="button"
+                onClick={() => setPerfExpanded((v) => !v)}
+                className="flex flex-col items-end border border-slate-700/85 bg-[#0F1419]/90 px-2 py-1 font-mono text-[10px] leading-tight shadow-lg tabular-nums hover:border-slate-500 cursor-pointer"
+                title={`FPS: ${hud.perf.fps} (${hud.perf.frameMs}ms/khung) · CPU luồng chính: ${hud.perf.cpuLoadPct}%${
+                  hud.perf.cpuCores ? ` (${hud.perf.cpuCores} luồng)` : ''
+                } · ${
+                  hud.perf.ramUsedMb !== null
+                    ? `RAM tab: ${hud.perf.ramUsedMb} MB${hud.perf.ramLimitMb ? ` / ${hud.perf.ramLimitMb} MB` : ''}`
+                    : hud.perf.deviceRamGb !== null
+                    ? `RAM máy: ~${hud.perf.deviceRamGb} GB (trình duyệt không cấp bộ nhớ chi tiết)`
+                    : 'RAM: Trình duyệt không hỗ trợ đọc bộ nhớ'
+                } — Nhấn để xem chi tiết`}
+              >
+                <div className="flex items-center gap-2 whitespace-nowrap">
+                  <span>
+                    <span className="text-slate-400">FPS </span>
+                    <span
+                      className={`font-bold ${
+                        hud.perf.fps >= 50
+                          ? 'text-emerald-400'
+                          : hud.perf.fps >= 30
+                          ? 'text-amber-300'
+                          : 'text-red-400'
+                      }`}
+                    >
+                      {hud.perf.fps}
+                    </span>
+                  </span>
+                  <span className="text-slate-600">|</span>
+                  <span>
+                    <span className="text-slate-400">CPU </span>
+                    <span
+                      className={`font-bold ${
+                        hud.perf.cpuLoadPct < 50
+                          ? 'text-emerald-400'
+                          : hud.perf.cpuLoadPct < 80
+                          ? 'text-amber-300'
+                          : 'text-red-400'
+                      }`}
+                    >
+                      {hud.perf.cpuLoadPct}%
+                    </span>
+                  </span>
+                  <span className="text-slate-600">|</span>
+                  <span>
+                    <span className="text-slate-400">RAM </span>
+                    <span className="font-bold text-sky-300">
+                      {hud.perf.ramUsedMb !== null
+                        ? `${hud.perf.ramUsedMb}MB`
+                        : hud.perf.deviceRamGb !== null
+                        ? `~${hud.perf.deviceRamGb}GB`
+                        : 'N/A'}
+                    </span>
+                  </span>
+                </div>
+                {perfExpanded && (
+                  <div className="mt-0.5 flex items-center gap-2 whitespace-nowrap border-t border-slate-800 pt-0.5 text-[9px] text-slate-400">
+                    <span>{hud.perf.frameMs.toFixed(1)}ms/khung</span>
+                    {hud.perf.cpuCores !== null && <span>· {hud.perf.cpuCores} luồng</span>}
+                    {hud.perf.ramUsedMb !== null && hud.perf.ramLimitMb !== null && (
+                      <span>
+                        · Heap {hud.perf.ramUsedMb}/{hud.perf.ramLimitMb}MB
+                      </span>
+                    )}
+                  </div>
+                )}
+              </button>
+            )}
           </div>
         </div>
 

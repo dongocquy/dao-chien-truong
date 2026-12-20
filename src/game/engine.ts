@@ -79,6 +79,7 @@ import {
   GearSlot,
   HudSnapshot,
   MinimapEntity,
+  PerformanceHudStats,
   PerkDraftChoice,
   PerkId,
   PlayerAttributes,
@@ -240,6 +241,28 @@ export class GameEngine {
   private elapsedTime = 0;
   private paused = false;
   private destroyed = false;
+
+  // Live performance monitor (500ms rolling sampling window)
+  private perfWindowStart = 0;
+  private perfFrameCount = 0;
+  private perfBusyMsAccum = 0;
+  private perfStats: PerformanceHudStats = {
+    fps: 60,
+    frameMs: 0,
+    cpuLoadPct: 0,
+    ramUsedMb: null,
+    ramTotalMb: null,
+    ramLimitMb: null,
+    deviceRamGb:
+      typeof navigator !== 'undefined' &&
+      typeof (navigator as Navigator & { deviceMemory?: number }).deviceMemory === 'number'
+        ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null
+        : null,
+    cpuCores:
+      typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+        ? navigator.hardwareConcurrency
+        : null,
+  };
 
   // TPS 3D Camera & Combat Feedback
   private cameraYaw = Math.PI * 0.72; // Facing SE from Base toward Gate & Hang Đá Đầu Làng
@@ -633,7 +656,11 @@ export class GameEngine {
 
   public start(): void {
     if (this.rafId !== null || this.softTimerId !== null) return;
-    this.lastTimestamp = performance.now();
+    const initNow = performance.now();
+    this.lastTimestamp = initNow;
+    this.perfWindowStart = initNow;
+    this.perfFrameCount = 0;
+    this.perfBusyMsAccum = 0;
 
     const stepFrame = () => {
       if (this.destroyed) return;
@@ -647,6 +674,42 @@ export class GameEngine {
         this.update(dt);
       }
       this.render();
+
+      const afterWork = performance.now();
+      this.perfFrameCount += 1;
+      this.perfBusyMsAccum += Math.max(0, afterWork - now);
+      const windowElapsed = afterWork - this.perfWindowStart;
+      if (windowElapsed >= 500) {
+        const fps = Math.max(0, Math.round((this.perfFrameCount * 1000) / windowElapsed));
+        const frameMs = Number((this.perfBusyMsAccum / Math.max(1, this.perfFrameCount)).toFixed(1));
+        const cpuLoadPct = Math.max(
+          0,
+          Math.min(100, Math.round((this.perfBusyMsAccum / windowElapsed) * 100))
+        );
+        const perfMem = (
+          performance as Performance & {
+            memory?: {
+              usedJSHeapSize: number;
+              totalJSHeapSize: number;
+              jsHeapSizeLimit: number;
+            };
+          }
+        ).memory;
+        const mb = 1024 * 1024;
+        this.perfStats = {
+          fps,
+          frameMs,
+          cpuLoadPct,
+          ramUsedMb: perfMem ? Math.round(perfMem.usedJSHeapSize / mb) : null,
+          ramTotalMb: perfMem ? Math.round(perfMem.totalJSHeapSize / mb) : null,
+          ramLimitMb: perfMem ? Math.round(perfMem.jsHeapSizeLimit / mb) : null,
+          deviceRamGb: this.perfStats.deviceRamGb,
+          cpuCores: this.perfStats.cpuCores,
+        };
+        this.perfWindowStart = afterWork;
+        this.perfFrameCount = 0;
+        this.perfBusyMsAccum = 0;
+      }
 
       if (this.renderer3d.isSoftwareGl) {
         this.softTimerId = this.renderer3d.afterDraw(stepFrame);
@@ -1376,10 +1439,18 @@ export class GameEngine {
   public upgradeWeapon(id: WeaponId, steps = 1): boolean {
     if (!this.unlockedWeapons.has(id)) return false;
     const maxLv = getMaxLevel();
+    const capLv = Math.min(maxLv, this.level);
+    const startLv = this.weaponLevels[id] ?? 1;
+    if (startLv >= capLv) {
+      if (startLv < maxLv) {
+        this.pushToast(`Cấp súng không thể vượt quá cấp nhân vật (Lv.${this.level})!`, 'warning');
+      }
+      return false;
+    }
     let upgraded = 0;
     for (let i = 0; i < steps; i++) {
       const lv = this.weaponLevels[id] ?? 1;
-      if (lv >= maxLv) break;
+      if (lv >= capLv) break;
       const cost = upgradeCostForLevel(lv, 35);
       if (this.scrap < cost) break;
       this.scrap -= cost;
@@ -1396,10 +1467,18 @@ export class GameEngine {
 
   public upgradeGearSlot(slot: GearSlot, steps = 1): boolean {
     const maxLv = getMaxLevel();
+    const capLv = Math.min(maxLv, this.level);
+    const startLv = this.gearUpgradeLevels[slot] ?? 1;
+    if (startLv >= capLv) {
+      if (startLv < maxLv) {
+        this.pushToast(`Cấp cường hoá không thể vượt quá cấp nhân vật (Lv.${this.level})!`, 'warning');
+      }
+      return false;
+    }
     let upgraded = 0;
     for (let i = 0; i < steps; i++) {
       const lv = this.gearUpgradeLevels[slot] ?? 1;
-      if (lv >= maxLv) break;
+      if (lv >= capLv) break;
       const cost = upgradeCostForLevel(lv, 28);
       if (this.scrap < cost) break;
       this.scrap -= cost;
@@ -1417,9 +1496,16 @@ export class GameEngine {
 
   public upgradeDrone(steps = 1): boolean {
     const maxLv = getMaxLevel();
+    const capLv = Math.min(maxLv, this.level);
+    if (this.droneLevel >= capLv) {
+      if (this.droneLevel < maxLv) {
+        this.pushToast(`Cấp Drone không thể vượt quá cấp nhân vật (Lv.${this.level})!`, 'warning');
+      }
+      return false;
+    }
     let upgraded = 0;
     for (let i = 0; i < steps; i++) {
-      if (this.droneLevel >= maxLv) break;
+      if (this.droneLevel >= capLv) break;
       const cost = upgradeCostForLevel(this.droneLevel, 30);
       if (this.scrap < cost) break;
       this.scrap -= cost;
@@ -1437,9 +1523,16 @@ export class GameEngine {
 
   public upgradeDog(steps = 1): boolean {
     const maxLv = getMaxLevel();
+    const capLv = Math.min(maxLv, this.level);
+    if (this.dogLevel >= capLv) {
+      if (this.dogLevel < maxLv) {
+        this.pushToast(`Cấp Chó Robot K9 không thể vượt quá cấp nhân vật (Lv.${this.level})!`, 'warning');
+      }
+      return false;
+    }
     let upgraded = 0;
     for (let i = 0; i < steps; i++) {
-      if (this.dogLevel >= maxLv) break;
+      if (this.dogLevel >= capLv) break;
       const cost = upgradeCostForLevel(this.dogLevel, 30);
       if (this.scrap < cost) break;
       this.scrap -= cost;
@@ -1456,7 +1549,14 @@ export class GameEngine {
   }
 
   public upgradePouch(): boolean {
-    if (this.pouchLevel >= getMaxPouchLevel()) return false;
+    const maxPouch = getMaxPouchLevel();
+    const capLv = Math.min(maxPouch, this.level);
+    if (this.pouchLevel >= capLv) {
+      if (this.pouchLevel < maxPouch) {
+        this.pushToast(`Cấp Balo không thể vượt quá cấp nhân vật (Lv.${this.level})!`, 'warning');
+      }
+      return false;
+    }
     const cost = pouchUpgradeCost(this.pouchLevel);
     if (this.scrap < cost) return false;
     this.scrap -= cost;
@@ -4432,6 +4532,7 @@ export class GameEngine {
       autoFireEnabled: this.autoFireEnabled,
       combatPower: this.computeCombatPower(),
       difficulty: this.difficulty,
+      perf: this.perfStats,
     });
   }
 

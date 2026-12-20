@@ -1028,11 +1028,11 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
                       />
                       <NumberField
                         label="Nền Hiệu lực Thẻ / Bộ đồ / Chỉ số"
-                        hint="Hệ số gốc tại mức 0 (mặc định 0.30)"
+                        hint="Hệ số gốc tại mức 0 (mặc định 0.21)"
                         value={draft.difficulty.baselinePlayerBonus}
                         min={0.05}
                         max={2.5}
-                        step={0.05}
+                        step={0.01}
                         unit="x"
                         onChange={(v) =>
                           setDraft((p) => ({
@@ -1043,11 +1043,11 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
                       />
                       <NumberField
                         label="Nền Sức mạnh Súng / Giáp / Đồng hành"
-                        hint="Hệ số gốc tại mức 0 (mặc định 0.51)"
+                        hint="Hệ số gốc tại mức 0 (mặc định 0.404)"
                         value={draft.difficulty.baselinePlayerPower}
                         min={0.1}
                         max={2.5}
-                        step={0.01}
+                        step={0.005}
                         unit="x"
                         onChange={(v) =>
                           setDraft((p) => ({
@@ -1058,11 +1058,11 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
                       />
                       <NumberField
                         label="Nền Tỉ lệ nhận XP & Scrap"
-                        hint="Hệ số gốc tại mức 0 (mặc định 0.475)"
+                        hint="Hệ số gốc tại mức 0 (mặc định 0.378)"
                         value={draft.difficulty.baselineResourceGain}
                         min={0.1}
                         max={3.0}
-                        step={0.025}
+                        step={0.005}
                         unit="x"
                         onChange={(v) =>
                           setDraft((p) => ({
@@ -1073,7 +1073,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
                       />
                       <NumberField
                         label="Nền Máu (HP) Quái vật"
-                        hint="Hệ số gốc tại mức 0 (mặc định 1.70)"
+                        hint="Hệ số gốc tại mức 0 (mặc định 2.21)"
                         value={draft.difficulty.baselineMonsterHp}
                         min={0.25}
                         max={8.0}
@@ -1088,7 +1088,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
                       />
                       <NumberField
                         label="Nền Sát thương Quái vật"
-                        hint="Hệ số gốc tại mức 0 (mặc định 1.70)"
+                        hint="Hệ số gốc tại mức 0 (mặc định 2.21)"
                         value={draft.difficulty.baselineMonsterDamage}
                         min={0.25}
                         max={8.0}
@@ -1103,11 +1103,11 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
                       />
                       <NumberField
                         label="Nền Tốc độ di chuyển Quái"
-                        hint="Mặc định 1.175"
+                        hint="Mặc định 1.263"
                         value={draft.difficulty.baselineMonsterSpeed}
                         min={0.5}
                         max={2.5}
-                        step={0.025}
+                        step={0.01}
                         unit="x"
                         onChange={(v) =>
                           setDraft((p) => ({
@@ -1118,11 +1118,11 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
                       />
                       <NumberField
                         label="Nền Tốc độ bắn Quái"
-                        hint="Mặc định 1.21"
+                        hint="Mặc định 1.319"
                         value={draft.difficulty.baselineMonsterFireRate}
                         min={0.5}
                         max={3.0}
-                        step={0.02}
+                        step={0.01}
                         unit="x"
                         onChange={(v) =>
                           setDraft((p) => ({

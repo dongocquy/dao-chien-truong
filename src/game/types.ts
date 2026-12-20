@@ -356,4 +356,16 @@ export interface HudSnapshot {
     dodgeActiveTimer: number;
     recentProcs: Partial<Record<PerkId | 'dodge' | 'grenade' | 'medkit' | 'overdrive', number>>;
   };
+  perf: PerformanceHudStats;
+}
+
+export interface PerformanceHudStats {
+  fps: number;
+  frameMs: number;
+  cpuLoadPct: number;
+  ramUsedMb: number | null;
+  ramTotalMb: number | null;
+  ramLimitMb: number | null;
+  deviceRamGb: number | null;
+  cpuCores: number | null;
 }

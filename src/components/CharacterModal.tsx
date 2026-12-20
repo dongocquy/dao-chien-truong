@@ -75,12 +75,17 @@ function getAchievementProgressFromHud(hud: HudSnapshot, id: AchievementId): num
   }
 }
 
-function computeMultiUpgradeCost(currentLv: number, steps: number, baseCost: number): { count: number; total: number } {
-  const maxLv = getMaxLevel();
+function computeMultiUpgradeCost(
+  currentLv: number,
+  steps: number,
+  baseCost: number,
+  capLv: number = getMaxLevel()
+): { count: number; total: number } {
+  const effectiveCap = Math.min(getMaxLevel(), capLv);
   let total = 0;
   let count = 0;
   for (let i = 0; i < steps; i++) {
-    if (currentLv + i >= maxLv) break;
+    if (currentLv + i >= effectiveCap) break;
     total += upgradeCostForLevel(currentLv + i, baseCost);
     count += 1;
   }
@@ -233,9 +238,11 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                   const setDef = GEAR_SETS[item.setId ?? 'jungle'];
                   const eff = computeEffectiveGearStats(item, upgLv, hud.difficulty);
                   const cost1 = upgradeCostForLevel(upgLv, 28);
-                  const multi10 = computeMultiUpgradeCost(upgLv, 10, 28);
                   const maxLv = getMaxLevel();
+                  const capLv = Math.min(maxLv, hud.level);
+                  const multi10 = computeMultiUpgradeCost(upgLv, 10, 28, capLv);
                   const isMax = upgLv >= maxLv;
+                  const isLevelCapped = !isMax && upgLv >= capLv;
 
                   return (
                     <div
@@ -277,7 +284,11 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                       <div className="mt-4 flex items-center gap-2 border-t border-slate-800 pt-3">
                         {isMax ? (
                           <span className="font-mono text-xs font-bold text-amber-400">
-                            ĐÃ ĐẠT CẤP TỐI ĐA 100
+                            ĐÃ ĐẠT CẤP TỐI ĐA {maxLv}
+                          </span>
+                        ) : isLevelCapped ? (
+                          <span className="font-mono text-xs font-semibold text-slate-400">
+                            Cần nhân vật đạt Lv.{upgLv + 1} để nâng tiếp
                           </span>
                         ) : (
                           <>
@@ -289,15 +300,17 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                             >
                               +1 Lv ({cost1.toLocaleString()})
                             </button>
-                            <button
-                              type="button"
-                              disabled={hud.scrap < cost1}
-                              onClick={() => onUpgradeGearSlot(slot, 10)}
-                              className="whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-900/60 disabled:opacity-40 cursor-pointer"
-                              title={`Nâng tối đa +${multi10.count} cấp (${multi10.total.toLocaleString()} Scrap)`}
-                            >
-                              +{multi10.count} Lv
-                            </button>
+                            {multi10.count > 1 && (
+                              <button
+                                type="button"
+                                disabled={hud.scrap < cost1}
+                                onClick={() => onUpgradeGearSlot(slot, multi10.count)}
+                                className="whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-900/60 disabled:opacity-40 cursor-pointer"
+                                title={`Nâng tối đa +${multi10.count} cấp (${multi10.total.toLocaleString()} Scrap)`}
+                              >
+                                +{multi10.count} Lv
+                              </button>
+                            )}
                           </>
                         )}
                       </div>
@@ -317,7 +330,13 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                     {computeMaxGrenades(hud.pouchLevel)} Lựu Đạn (nâng cấp sẽ nạp đầy ngay).
                   </div>
                 </div>
-                {hud.pouchLevel < getMaxPouchLevel() ? (
+                {hud.pouchLevel >= getMaxPouchLevel() ? (
+                  <span className="font-mono text-xs font-bold text-emerald-400">TỐI ĐA</span>
+                ) : hud.pouchLevel >= hud.level ? (
+                  <span className="font-mono text-xs font-semibold text-slate-400">
+                    Cần nhân vật Lv.{hud.pouchLevel + 1}
+                  </span>
+                ) : (
                   <button
                     type="button"
                     disabled={hud.scrap < pouchCost}
@@ -326,8 +345,6 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                   >
                     Nâng Balo ({pouchCost.toLocaleString()} Scrap)
                   </button>
-                ) : (
-                  <span className="font-mono text-xs font-bold text-emerald-400">TỐI ĐA</span>
                 )}
               </div>
 
@@ -425,6 +442,10 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                         <span className="font-mono text-xs font-bold text-amber-400">
                           ĐÃ ĐẠT LV.{getMaxLevel()}
                         </span>
+                      ) : hud.droneLevel >= hud.level ? (
+                        <span className="font-mono text-xs font-semibold text-slate-400">
+                          Cần nhân vật đạt Lv.{hud.droneLevel + 1} để nâng tiếp
+                        </span>
                       ) : (
                         <>
                           <button
@@ -435,14 +456,16 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                           >
                             +1 Lv ({upgradeCostForLevel(hud.droneLevel, 30).toLocaleString()})
                           </button>
-                          <button
-                            type="button"
-                            disabled={hud.scrap < upgradeCostForLevel(hud.droneLevel, 30)}
-                            onClick={() => onUpgradeDrone(10)}
-                            className="whitespace-nowrap border border-amber-500/60 bg-amber-950/50 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-900/60 disabled:opacity-40 cursor-pointer"
-                          >
-                            +{Math.min(10, getMaxLevel() - hud.droneLevel)} Lv
-                          </button>
+                          {Math.min(10, Math.min(getMaxLevel(), hud.level) - hud.droneLevel) > 1 && (
+                            <button
+                              type="button"
+                              disabled={hud.scrap < upgradeCostForLevel(hud.droneLevel, 30)}
+                              onClick={() => onUpgradeDrone(10)}
+                              className="whitespace-nowrap border border-amber-500/60 bg-amber-950/50 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-900/60 disabled:opacity-40 cursor-pointer"
+                            >
+                              +{Math.min(10, Math.min(getMaxLevel(), hud.level) - hud.droneLevel)} Lv
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -488,6 +511,10 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                         <span className="font-mono text-xs font-bold text-amber-400">
                           ĐÃ ĐẠT LV.{getMaxLevel()}
                         </span>
+                      ) : hud.dogLevel >= hud.level ? (
+                        <span className="font-mono text-xs font-semibold text-slate-400">
+                          Cần nhân vật đạt Lv.{hud.dogLevel + 1} để nâng tiếp
+                        </span>
                       ) : (
                         <>
                           <button
@@ -498,14 +525,16 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                           >
                             +1 Lv ({upgradeCostForLevel(hud.dogLevel, 30).toLocaleString()})
                           </button>
-                          <button
-                            type="button"
-                            disabled={hud.scrap < upgradeCostForLevel(hud.dogLevel, 30)}
-                            onClick={() => onUpgradeDog(10)}
-                            className="whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-900/60 disabled:opacity-40 cursor-pointer"
-                          >
-                            +{Math.min(10, getMaxLevel() - hud.dogLevel)} Lv
-                          </button>
+                          {Math.min(10, Math.min(getMaxLevel(), hud.level) - hud.dogLevel) > 1 && (
+                            <button
+                              type="button"
+                              disabled={hud.scrap < upgradeCostForLevel(hud.dogLevel, 30)}
+                              onClick={() => onUpgradeDog(10)}
+                              className="whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-900/60 disabled:opacity-40 cursor-pointer"
+                            >
+                              +{Math.min(10, Math.min(getMaxLevel(), hud.level) - hud.dogLevel)} Lv
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -592,6 +621,10 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                             <span className="font-mono text-xs font-bold text-amber-400">
                               ĐÃ ĐẠT LV.{maxLv}
                             </span>
+                          ) : lv >= hud.level ? (
+                            <span className="font-mono text-xs font-semibold text-slate-400">
+                              Cần nhân vật đạt Lv.{lv + 1} để nâng tiếp
+                            </span>
                           ) : (
                             <>
                               <button
@@ -602,14 +635,16 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                               >
                                 +1 Lv ({cost1.toLocaleString()})
                               </button>
-                              <button
-                                type="button"
-                                disabled={hud.scrap < cost1}
-                                onClick={() => onUpgradeWeapon(wId, 10)}
-                                className="whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-900/60 disabled:opacity-40 cursor-pointer"
-                              >
-                                +{Math.min(10, maxLv - lv)} Lv
-                              </button>
+                              {Math.min(10, Math.min(maxLv, hud.level) - lv) > 1 && (
+                                <button
+                                  type="button"
+                                  disabled={hud.scrap < cost1}
+                                  onClick={() => onUpgradeWeapon(wId, 10)}
+                                  className="whitespace-nowrap border border-sky-500/60 bg-sky-950/50 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-900/60 disabled:opacity-40 cursor-pointer"
+                                >
+                                  +{Math.min(10, Math.min(maxLv, hud.level) - lv)} Lv
+                                </button>
+                              )}
                             </>
                           )}
                         </div>

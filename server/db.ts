@@ -76,6 +76,69 @@ export async function ensureSchema(db: D1Database): Promise<void> {
   for (const sql of SCHEMA_STATEMENTS) {
     await db.prepare(sql).run();
   }
+
+  // One-time migration: promote legacy Lv.0 difficulty baseline to previous Lv.30 baseline
+  const migKey = 'migration_baseline_diff_lv30_v1';
+  const applied = await db
+    .prepare('SELECT value FROM server_secrets WHERE key = ?')
+    .bind(migKey)
+    .first<{ value: string }>();
+
+  if (!applied) {
+    const row = await db
+      .prepare('SELECT version, config_json FROM system_config WHERE id = 1')
+      .first<{ version: number; config_json: string }>();
+    const now = new Date().toISOString();
+
+    if (row) {
+      try {
+        const parsed = sanitizeSystemConfig(JSON.parse(row.config_json));
+        const d = parsed.difficulty;
+        const isLegacyBaseline =
+          Math.abs(d.baselinePlayerBonus - 0.3) < 0.001 &&
+          Math.abs(d.baselinePlayerPower - 0.51) < 0.001 &&
+          Math.abs(d.baselineResourceGain - 0.475) < 0.001 &&
+          Math.abs(d.baselineMonsterHp - 1.7) < 0.001 &&
+          Math.abs(d.baselineMonsterDamage - 1.7) < 0.001 &&
+          Math.abs(d.baselineMonsterSpeed - 1.175) < 0.001 &&
+          Math.abs(d.baselineMonsterFireRate - 1.21) < 0.001;
+
+        if (isLegacyBaseline) {
+          const defDiff = cloneDefaultSystemConfig().difficulty;
+          const nextConfig: SystemConfig = {
+            ...parsed,
+            difficulty: {
+              ...d,
+              // If admin had previously set level to 30 to test, normalize back to 0 so it does not double-stack
+              level: d.level === 30 ? 0 : d.level,
+              baselinePlayerBonus: defDiff.baselinePlayerBonus,
+              baselinePlayerPower: defDiff.baselinePlayerPower,
+              baselineResourceGain: defDiff.baselineResourceGain,
+              baselineMonsterHp: defDiff.baselineMonsterHp,
+              baselineMonsterDamage: defDiff.baselineMonsterDamage,
+              baselineMonsterSpeed: defDiff.baselineMonsterSpeed,
+              baselineMonsterFireRate: defDiff.baselineMonsterFireRate,
+            },
+          };
+          const nextVersion = (Number(row.version) || 1) + 1;
+          await db
+            .prepare(
+              'UPDATE system_config SET version = ?, config_json = ?, updated_at = ?, updated_by = ? WHERE id = 1'
+            )
+            .bind(nextVersion, JSON.stringify(nextConfig), now, 'system')
+            .run();
+        }
+      } catch {
+        // Ignore malformed legacy JSON; fallback path handles it
+      }
+    }
+
+    await db
+      .prepare('INSERT OR IGNORE INTO server_secrets (key, value, created_at) VALUES (?, ?, ?)')
+      .bind(migKey, '1', now)
+      .run();
+  }
+
   schemaInitialized = true;
 }
 
