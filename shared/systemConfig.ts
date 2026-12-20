@@ -5,9 +5,29 @@ import {
   ModelSlotConfig,
   ModelSlotId,
 } from './modelSlots';
+import {
+  createDefaultTerrainTextureSlot,
+  createDefaultTerrainTextureSlots,
+  TERRAIN_SURFACE_CATALOG,
+  TerrainSurfaceId,
+  TerrainTextureSlotConfig,
+} from './terrainTextures';
 
 export type { ModelSlotCategory, ModelSlotConfig, ModelSlotId, ModelSlotMeta, StoredModelAssetSummary } from './modelSlots';
 export { createDefaultModelSlot, createDefaultModelSlots, MODEL_SLOT_CATALOG, MODEL_SLOT_MAP } from './modelSlots';
+export type {
+  StoredTextureAssetSummary,
+  TerrainSurfaceCategory,
+  TerrainSurfaceId,
+  TerrainSurfaceMeta,
+  TerrainTextureSlotConfig,
+} from './terrainTextures';
+export {
+  createDefaultTerrainTextureSlot,
+  createDefaultTerrainTextureSlots,
+  TERRAIN_SURFACE_CATALOG,
+  TERRAIN_SURFACE_MAP,
+} from './terrainTextures';
 
 export type WeaponKey = 'R' | 'S' | 'M' | 'L';
 
@@ -118,6 +138,9 @@ export interface SystemConfig {
   };
   models3d: {
     slots: Record<ModelSlotId, ModelSlotConfig>;
+  };
+  terrainTextures: {
+    slots: Record<TerrainSurfaceId, TerrainTextureSlotConfig>;
   };
 }
 
@@ -333,6 +356,9 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   models3d: {
     slots: createDefaultModelSlots(),
   },
+  terrainTextures: {
+    slots: createDefaultTerrainTextureSlots(),
+  },
 };
 
 export function cloneDefaultSystemConfig(): SystemConfig {
@@ -386,6 +412,12 @@ function sanitizeModelUrl(val: unknown): string {
   }
 }
 
+function sanitizeHexColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
 function asRecord(val: unknown): Record<string, unknown> {
   return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : {};
 }
@@ -400,6 +432,7 @@ export function sanitizeSystemConfig(raw: unknown): SystemConfig {
   const weapRoot = asRecord(root.weapons);
   const dgRoot = asRecord(root.dungeons);
   const m3dRoot = asRecord(asRecord(root.models3d).slots);
+  const texRoot = asRecord(asRecord(root.terrainTextures).slots);
 
   const def = DEFAULT_SYSTEM_CONFIG;
 
@@ -742,6 +775,26 @@ export function sanitizeSystemConfig(raw: unknown): SystemConfig {
         return result;
       })(),
     },
+    terrainTextures: {
+      slots: (() => {
+        const result = {} as Record<TerrainSurfaceId, TerrainTextureSlotConfig>;
+        for (const meta of TERRAIN_SURFACE_CATALOG) {
+          const fallback = createDefaultTerrainTextureSlot(meta.id);
+          const src = asRecord(texRoot[meta.id]);
+          const imageUrl = sanitizeModelUrl(src.imageUrl);
+          result[meta.id] = {
+            enabled: Boolean(src.enabled) && imageUrl.length > 0,
+            imageUrl,
+            assetName: sanitizeText(src.assetName, '', 80),
+            tileRepeat: clampNum(src.tileRepeat, 0.5, 10.0, fallback.tileRepeat, 2),
+            tintColor: sanitizeHexColor(src.tintColor, fallback.tintColor),
+            roughness: clampNum(src.roughness, 0.08, 1.0, fallback.roughness, 2),
+            metalness: clampNum(src.metalness, 0.0, 0.9, fallback.metalness, 2),
+          };
+        }
+        return result;
+      })(),
+    },
   };
 }
 
@@ -835,6 +888,9 @@ export function summarizeConfigDiff(prev: SystemConfig, next: SystemConfig): str
   }
   if (JSON.stringify(prev.models3d) !== JSON.stringify(next.models3d)) {
     changes.push('Cập nhật kho mô hình 3D (Tripo/GLB)');
+  }
+  if (JSON.stringify(prev.terrainTextures) !== JSON.stringify(next.terrainTextures)) {
+    changes.push('Cập nhật ảnh bề mặt Mặt Đất / Địa Hình');
   }
   if (
     prev.general.gameTitle !== next.general.gameTitle ||

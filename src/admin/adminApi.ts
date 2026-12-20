@@ -1,6 +1,7 @@
 import {
   AuditLogEntry,
   StoredModelAssetSummary,
+  StoredTextureAssetSummary,
   SystemConfig,
   SystemConfigEnvelope,
 } from '../../shared/systemConfig';
@@ -487,3 +488,97 @@ export async function importTripoTaskToLibrary(
   }
   return data.asset;
 }
+
+// --- TERRAIN & SURFACE TEXTURE ASSETS ---
+
+export async function fetchTerrainTextureAssets(
+  token: string | null
+): Promise<StoredTextureAssetSummary[]> {
+  const res = await fetch('/api/admin/textures', {
+    method: 'GET',
+    cache: 'no-store',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  const data = await parseJsonSafe<{ textures: StoredTextureAssetSummary[] }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Không thể tải kho ảnh bề mặt.');
+  }
+  return data.textures ?? [];
+}
+
+export async function uploadTerrainTextureAsset(
+  token: string | null,
+  file: Blob,
+  displayName: string
+): Promise<StoredTextureAssetSummary> {
+  const MAX_TEX_BYTES = 4 * 1024 * 1024;
+  if (file.size < 16) {
+    throw new Error('File ảnh rỗng hoặc không hợp lệ.');
+  }
+  if (file.size > MAX_TEX_BYTES) {
+    throw new Error('Ảnh vượt quá giới hạn tối đa 4 MB sau khi nén.');
+  }
+  const buf = await file.arrayBuffer();
+  const safeName = (displayName.trim() || 'texture.webp').slice(0, 80);
+  const headers: Record<string, string> = {
+    'Content-Type': file.type || 'application/octet-stream',
+    'X-Requested-With': 'XMLHttpRequest',
+    'X-Texture-Name': encodeURIComponent(safeName),
+  };
+  if (token && token.trim().length > 0) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch('/api/admin/textures/upload', {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: buf,
+  });
+  const data = await parseJsonSafe<{ texture: StoredTextureAssetSummary }>(res);
+  if (!res.ok || !data.texture) {
+    throw new Error(data.error || 'Không thể tải ảnh bề mặt lên máy chủ.');
+  }
+  return data.texture;
+}
+
+export interface RenameTerrainTextureResponse {
+  ok: boolean;
+  texture: StoredTextureAssetSummary;
+  updatedSlots: number;
+  envelope: SystemConfigEnvelope;
+}
+
+export async function renameTerrainTextureAssetApi(
+  token: string | null,
+  assetId: string,
+  name: string
+): Promise<RenameTerrainTextureResponse> {
+  const res = await fetch(`/api/admin/textures/${encodeURIComponent(assetId)}`, {
+    method: 'PATCH',
+    credentials: 'include',
+    headers: authHeaders(token),
+    body: JSON.stringify({ name }),
+  });
+  const data = await parseJsonSafe<RenameTerrainTextureResponse>(res);
+  if (!res.ok || !data.texture) {
+    throw new Error(data.error || 'Không thể đổi tên ảnh bề mặt.');
+  }
+  return data;
+}
+
+export async function deleteTerrainTextureAssetApi(
+  token: string | null,
+  assetId: string
+): Promise<void> {
+  const res = await fetch(`/api/admin/textures/${encodeURIComponent(assetId)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  const data = await parseJsonSafe<{ ok: boolean }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Không thể xoá ảnh bề mặt.');
+  }
+}
+

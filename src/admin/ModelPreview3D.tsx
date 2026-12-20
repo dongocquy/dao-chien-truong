@@ -251,6 +251,143 @@ function buildDefaultPreviewRig(slotId: ModelSlotId, shadowTex: THREE.Texture): 
       g.add(base, wall, topBar, braceL, braceR);
       return { root: g, update: () => {} };
     }
+    case 'prop_tree_palm': {
+      const g = buildWorldPropModel('palm', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_tree_sakura': {
+      const g = buildWorldPropModel('sakura', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_tree_pine': {
+      const g = buildWorldPropModel('pine', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_tree_snow_pine': {
+      const g = buildWorldPropModel('snow_pine', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_cactus': {
+      const g = buildWorldPropModel('cactus', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_rock_desert': {
+      const g = buildWorldPropModel('rock_desert', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_rock_ice': {
+      const g = buildWorldPropModel('rock_ice', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_rock_volcanic': {
+      const g = buildWorldPropModel('rock_volcanic', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_crystal': {
+      const g = new THREE.Group();
+      const cryMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.9,
+        roughness: 0.2,
+        metalness: 0.25,
+      });
+      const main = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 0), cryMat);
+      main.scale.set(0.65, 1.9, 0.65);
+      main.position.y = 1.15;
+      main.castShadow = true;
+      const sideL = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), cryMat);
+      sideL.scale.set(0.6, 1.5, 0.6);
+      sideL.position.set(-0.48, 0.72, 0.2);
+      sideL.rotation.z = 0.32;
+      const sideR = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), cryMat);
+      sideR.scale.set(0.55, 1.4, 0.55);
+      sideR.position.set(0.46, 0.65, -0.18);
+      sideR.rotation.z = -0.35;
+      g.add(main, sideL, sideR);
+      return { root: g, update: () => {} };
+    }
+    case 'prop_tent_forge': {
+      const g = buildWorldPropModel('tent_forge', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_tent_med': {
+      const g = buildWorldPropModel('tent_med', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_steel_pylon': {
+      const g = buildWorldPropModel('steel_pylon', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_campfire': {
+      const g = buildWorldPropModel('campfire', 1, shadowTex);
+      const flame = g.getObjectByName('campfire_flame');
+      return {
+        root: g,
+        update(elapsed) {
+          if (flame) {
+            flame.scale.setScalar(0.92 + Math.sin(elapsed * 8) * 0.12);
+          }
+        },
+      };
+    }
+    case 'prop_lamp': {
+      const g = buildWorldPropModel('lamp', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_bush': {
+      const g = buildWorldPropModel('bush', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_flower': {
+      const g = buildWorldPropModel('flower_patch', 1, shadowTex);
+      g.rotation.y = 0;
+      return { root: g, update: () => {} };
+    }
+    case 'prop_airdrop': {
+      const g = new THREE.Group();
+      const boxMat = new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.42,
+        metalness: 0.58,
+      });
+      const goldMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.4,
+        roughness: 0.35,
+        metalness: 0.65,
+      });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.15, 1.4), boxMat);
+      body.position.y = 0.58;
+      body.castShadow = true;
+      const band = new THREE.Mesh(new THREE.BoxGeometry(1.46, 0.18, 1.46), goldMat);
+      band.position.y = 0.6;
+      const beacon = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.12, 0.12, 0.22, 10),
+        new THREE.MeshStandardMaterial({
+          color: 0xfef08a,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 2.0,
+        })
+      );
+      beacon.position.y = 1.24;
+      g.add(body, band, beacon);
+      return { root: g, update: () => {} };
+    }
     case 'prop_wreck': {
       const g = buildWorldPropModel('wreck', 1, shadowTex);
       g.rotation.y = 0;

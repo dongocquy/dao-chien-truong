@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { DungeonConfigItem, ModelSlotId } from '../../shared/systemConfig';
+import { DungeonConfigItem, ModelSlotId, TerrainSurfaceId } from '../../shared/systemConfig';
 import { CustomModelInstance, customModelRegistry, MotionState } from './customModels';
 import { attachMuzzleFlash, type MuzzleFlash } from './muzzleFlash';
 import { EARTH_LANDMARKS, NPCS, RARITY_CONFIG, TILE_SIZE } from './data';
@@ -37,6 +37,7 @@ import {
   RenderTelegraph,
 } from './renderer25d';
 import { subscribeSystemConfig } from './systemConfigStore';
+import { TerrainMaterialRegistry } from './terrainTextures';
 import { BiomeId, EnemyKind } from './types';
 import { CHUNK_SIZE, EarthWorld, TileType, WorldProp } from './worldMap';
 
@@ -81,32 +82,116 @@ function npcIdToSlotId(npcId: string, role?: string): ModelSlotId {
   return 'npc_commander';
 }
 
-function propKindToSlotId(kind: WorldProp['kind']): ModelSlotId | null {
-  if (
-    kind === 'rock_moss' ||
-    kind === 'rock_desert' ||
-    kind === 'rock_ice' ||
-    kind === 'rock_volcanic' ||
-    kind === 'lava_vent'
-  ) {
-    return 'prop_rock';
+/** Ordered list of candidate ModelSlotIds (specific first, generic fallback second) */
+function propKindToSlotIds(kind: WorldProp['kind']): ModelSlotId[] {
+  switch (kind) {
+    case 'palm':
+      return ['prop_tree_palm', 'prop_tree'];
+    case 'sakura':
+      return ['prop_tree_sakura', 'prop_tree'];
+    case 'pine':
+      return ['prop_tree_pine', 'prop_tree'];
+    case 'snow_pine':
+      return ['prop_tree_snow_pine', 'prop_tree'];
+    case 'cactus':
+      return ['prop_cactus', 'prop_tree'];
+    case 'oak':
+      return ['prop_tree'];
+    case 'rock_desert':
+      return ['prop_rock_desert', 'prop_rock'];
+    case 'rock_ice':
+      return ['prop_rock_ice', 'prop_rock'];
+    case 'rock_volcanic':
+    case 'lava_vent':
+      return ['prop_rock_volcanic', 'prop_rock'];
+    case 'rock_moss':
+      return ['prop_rock'];
+    case 'tent_forge':
+      return ['prop_tent_forge', 'prop_building'];
+    case 'tent_med':
+      return ['prop_tent_med', 'prop_building'];
+    case 'tent_cmd':
+      return ['prop_building'];
+    case 'steel_pylon':
+      return ['prop_steel_pylon', 'prop_pillar'];
+    case 'ruin_pillar':
+      return ['prop_pillar'];
+    case 'wreck':
+      return ['prop_wreck'];
+    case 'stump':
+      return ['prop_stump'];
+    case 'campfire':
+      return ['prop_campfire'];
+    case 'lamp':
+      return ['prop_lamp'];
+    case 'bush':
+      return ['prop_bush'];
+    case 'flower_patch':
+      return ['prop_flower'];
+    default:
+      return [];
   }
-  if (kind === 'tent_cmd' || kind === 'tent_forge' || kind === 'tent_med') {
-    return 'prop_building';
+}
+
+function tileTypeToGroundSurface(t: TileType): TerrainSurfaceId {
+  switch (t) {
+    case TileType.WATER:
+      return 'water';
+    case TileType.SAKURA_GRASS:
+      return 'sakura_grass';
+    case TileType.SNOW:
+    case TileType.ICE_CLIFF:
+      return 'snow';
+    case TileType.SAND:
+      return 'sand';
+    case TileType.CANYON_FLOOR:
+    case TileType.DESERT_MESA:
+      return 'canyon';
+    case TileType.VOLCANIC:
+    case TileType.BASALT_CLIFF:
+      return 'volcanic';
+    case TileType.DIRT_ROAD:
+    case TileType.DESERT_ROAD:
+      return 'dirt_road';
+    case TileType.BRIDGE:
+      return 'bridge';
+    case TileType.CAMP_FLOOR:
+    case TileType.SANDBAG:
+      return 'camp_floor';
+    case TileType.STEEL_FLOOR:
+    case TileType.HAZARD_FLOOR:
+    case TileType.STEEL_WALL:
+    case TileType.CRATE:
+      return 'steel_floor';
+    default:
+      return 'grass';
   }
-  if (kind === 'ruin_pillar' || kind === 'steel_pylon') {
-    return 'prop_pillar';
+}
+
+function tileTypeToWallSurface(t: TileType): TerrainSurfaceId {
+  if (t === TileType.ICE_CLIFF) return 'cliff_ice';
+  if (t === TileType.STEEL_WALL || t === TileType.SANDBAG || t === TileType.CRATE) {
+    return 'wall_military';
   }
-  if (kind === 'wreck') {
-    return 'prop_wreck';
+  return 'cliff_rock';
+}
+
+function scalePlaneUvs(geo: THREE.PlaneGeometry, repeatU: number, repeatV: number): void {
+  const uv = geo.attributes.uv;
+  if (!uv) return;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, uv.getX(i) * repeatU, uv.getY(i) * repeatV);
   }
-  if (kind === 'stump') {
-    return 'prop_stump';
+  uv.needsUpdate = true;
+}
+
+function scaleBoxUvs(geo: THREE.BoxGeometry, repeatU: number, repeatV: number): void {
+  const uv = geo.attributes.uv;
+  if (!uv) return;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, uv.getX(i) * repeatU, uv.getY(i) * repeatV);
   }
-  if (kind === 'campfire' || kind === 'lamp' || kind === 'bush' || kind === 'flower_patch') {
-    return null;
-  }
-  return 'prop_tree';
+  uv.needsUpdate = true;
 }
 
 export interface Frame3DState {
@@ -213,6 +298,7 @@ interface BuiltChunk3D {
   cx: number;
   cy: number;
   group: THREE.Group;
+  disposableGeos: THREE.BufferGeometry[];
   lastUsed: number;
 }
 
@@ -225,6 +311,7 @@ export class SceneRenderer3D {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private textures: ProceduralTextureSet;
+  private terrainMaterials: TerrainMaterialRegistry;
 
   // Lighting
   private sunLight: THREE.DirectionalLight;
@@ -266,6 +353,7 @@ export class SceneRenderer3D {
   private customDroneModel: CustomModelInstance | null = null;
   private customDogModel: CustomModelInstance | null = null;
   private customChestModel: CustomModelInstance | null = null;
+  private customAirDropModel: CustomModelInstance | null = null;
   private playerMovingDuration = 0;
 
   // Dynamic Enemies Map
@@ -348,6 +436,7 @@ export class SceneRenderer3D {
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createProceduralTextures(Math.min(8, maxAniso));
+    this.terrainMaterials = new TerrainMaterialRegistry(Math.min(8, maxAniso));
 
     // Warm/Cool 3-Point Outdoor Lighting Rig
     this.hemiLight = new THREE.HemisphereLight(0xaad6f5, 0x3b4d38, 0.85);
@@ -556,6 +645,7 @@ export class SceneRenderer3D {
     this.lastPropSignature = this.computeStaticPropsSignature();
     this.unsubConfig = subscribeSystemConfig(() => {
       customModelRegistry.preloadAllActiveSlots();
+      this.terrainMaterials.syncFromConfig();
       this.worldModelsDirty = true;
     });
     this.unsubModels = customModelRegistry.onAssetLoaded(() => {
@@ -570,21 +660,44 @@ export class SceneRenderer3D {
   private computeStaticPropsSignature(): string {
     return [
       customModelRegistry.getSlotSignature('prop_tree'),
+      customModelRegistry.getSlotSignature('prop_tree_palm'),
+      customModelRegistry.getSlotSignature('prop_tree_sakura'),
+      customModelRegistry.getSlotSignature('prop_tree_pine'),
+      customModelRegistry.getSlotSignature('prop_tree_snow_pine'),
+      customModelRegistry.getSlotSignature('prop_cactus'),
       customModelRegistry.getSlotSignature('prop_rock'),
+      customModelRegistry.getSlotSignature('prop_rock_desert'),
+      customModelRegistry.getSlotSignature('prop_rock_ice'),
+      customModelRegistry.getSlotSignature('prop_rock_volcanic'),
+      customModelRegistry.getSlotSignature('prop_crystal'),
       customModelRegistry.getSlotSignature('prop_building'),
+      customModelRegistry.getSlotSignature('prop_tent_forge'),
+      customModelRegistry.getSlotSignature('prop_tent_med'),
       customModelRegistry.getSlotSignature('prop_pillar'),
+      customModelRegistry.getSlotSignature('prop_steel_pylon'),
       customModelRegistry.getSlotSignature('prop_crate'),
       customModelRegistry.getSlotSignature('prop_barricade'),
       customModelRegistry.getSlotSignature('prop_wreck'),
       customModelRegistry.getSlotSignature('prop_stump'),
+      customModelRegistry.getSlotSignature('prop_campfire'),
+      customModelRegistry.getSlotSignature('prop_lamp'),
+      customModelRegistry.getSlotSignature('prop_bush'),
+      customModelRegistry.getSlotSignature('prop_flower'),
+      customModelRegistry.getSlotSignature('prop_airdrop'),
       customModelRegistry.getSlotSignature('dungeon_portal'),
       customModelRegistry.getSlotSignature('dungeon_chest'),
+      this.terrainMaterials.getUvSignature(),
     ].join('||');
   }
 
   private createPropObject(kind: WorldProp['kind'], seed: number): THREE.Object3D {
-    const slotId = propKindToSlotId(kind);
-    const custom = slotId ? customModelRegistry.tryCreateInstance(slotId) : null;
+    const slotIds = propKindToSlotIds(kind);
+    let custom: CustomModelInstance | null = null;
+    for (const slotId of slotIds) {
+      if (customModelRegistry.getSlotSignature(slotId) === 'off') continue;
+      custom = customModelRegistry.tryCreateInstance(slotId);
+      if (custom) break;
+    }
     if (custom) {
       if (kind === 'tent_cmd' || kind === 'tent_forge' || kind === 'tent_med') {
         custom.root.rotation.y = 0;
@@ -595,6 +708,14 @@ export class SceneRenderer3D {
       return custom.root;
     }
     return buildWorldPropModel(kind, seed, this.textures.contactShadow);
+  }
+
+  private disposeBuiltChunk(ch: BuiltChunk3D): void {
+    this.overworldGroup.remove(ch.group);
+    for (const geo of ch.disposableGeos) {
+      geo.dispose();
+    }
+    ch.disposableGeos.length = 0;
   }
 
   private rebuildBaseProps(): void {
@@ -612,14 +733,16 @@ export class SceneRenderer3D {
     if (!this.worldModelsDirty) return;
     this.worldModelsDirty = false;
 
+    this.terrainMaterials.syncFromConfig();
     const sig = this.computeStaticPropsSignature();
-    const forceRebuild = sig !== this.lastPropSignature || sig.includes('/api/assets/') || sig.includes('https://');
+    const forceRebuild =
+      sig !== this.lastPropSignature || sig.includes('/api/assets/') || sig.includes('https://');
     this.lastPropSignature = sig;
     if (!forceRebuild) return;
 
     this.rebuildBaseProps();
     for (const ch of this.builtChunks.values()) {
-      this.overworldGroup.remove(ch.group);
+      this.disposeBuiltChunk(ch);
     }
     this.builtChunks.clear();
     // Force active dungeon & chest rebuild if inside a Bí Cảnh
@@ -772,6 +895,7 @@ export class SceneRenderer3D {
       new THREE.BoxGeometry(1.4, 1.1, 1.4),
       new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35, metalness: 0.65 })
     );
+    crate.name = 'airdrop_default_crate';
     crate.position.y = 0.55;
     crate.castShadow = true;
     const beacon = new THREE.Mesh(
@@ -784,6 +908,7 @@ export class SceneRenderer3D {
         depthWrite: false,
       })
     );
+    beacon.name = 'airdrop_beacon';
     beacon.position.y = 8;
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(4.5, 4.85, 32),
@@ -795,10 +920,42 @@ export class SceneRenderer3D {
         depthWrite: false,
       })
     );
+    ring.name = 'airdrop_ring';
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.08;
     g.add(crate, beacon, ring);
     return g;
+  }
+
+  private syncCustomAirDropModel(): void {
+    const desiredSig = customModelRegistry.getSlotSignature('prop_airdrop');
+    const defaultCrate = this.airDropGroup.getObjectByName('airdrop_default_crate');
+
+    if (desiredSig === 'off') {
+      if (this.customAirDropModel) {
+        this.airDropGroup.remove(this.customAirDropModel.root);
+        this.customAirDropModel.dispose();
+        this.customAirDropModel = null;
+      }
+      if (defaultCrate) defaultCrate.visible = true;
+      return;
+    }
+
+    if (!this.customAirDropModel || !this.customAirDropModel.signature.startsWith(`${desiredSig}#`)) {
+      const next = customModelRegistry.tryCreateInstance('prop_airdrop');
+      if (next && (!this.customAirDropModel || next.signature !== this.customAirDropModel.signature)) {
+        if (this.customAirDropModel) {
+          this.airDropGroup.remove(this.customAirDropModel.root);
+          this.customAirDropModel.dispose();
+        }
+        this.customAirDropModel = next;
+        this.airDropGroup.add(next.root);
+      }
+    }
+
+    if (defaultCrate) {
+      defaultCrate.visible = !this.customAirDropModel;
+    }
   }
 
   public resize(width: number, height: number): void {
@@ -948,38 +1105,37 @@ export class SceneRenderer3D {
     const l3d = layout.halfLength * 2 * WORLD_TO_3D;
     const isBunker = layout.config.theme === 'crimson_bunker';
 
-    // Cavern Floor
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(w3d + 4, l3d + 4),
-      new THREE.MeshStandardMaterial({
-        color: pal.floorColor,
-        map: isBunker ? this.textures.bunkerFloor : this.textures.caveFloor,
-        roughness: isBunker ? 0.52 : 0.88,
-        metalness: isBunker ? 0.45 : 0.05,
-      })
-    );
+    // Cavern Floor (uses customizable cave_floor / bunker_floor texture with world-scale UVs)
+    const tileW = TILE_SIZE * WORLD_TO_3D;
+    const floorSurfaceId: TerrainSurfaceId = isBunker ? 'bunker_floor' : 'cave_floor';
+    const floorRepeat = Math.max(0.5, this.terrainMaterials.getTilesPerRepeat(floorSurfaceId));
+    const floorGeo = new THREE.PlaneGeometry(w3d + 4, l3d + 4);
+    scalePlaneUvs(floorGeo, (w3d + 4) / (tileW * floorRepeat), (l3d + 4) / (tileW * floorRepeat));
+    const floor = new THREE.Mesh(floorGeo, this.terrainMaterials.getMaterial(floorSurfaceId));
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.dungeonGroup.add(floor);
 
     // Tall Cave Perimeter Walls
     const wallH = 11.5;
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: pal.wallColor,
-      map: this.textures.rockWall,
-      roughness: isBunker ? 0.48 : 0.92,
-      metalness: isBunker ? 0.42 : 0.06,
-    });
+    const wallSurfaceId: TerrainSurfaceId =
+      layout.config.theme === 'frost_sanctum' ? 'cliff_ice' : 'cliff_rock';
+    const wallRepeat = Math.max(0.5, this.terrainMaterials.getTilesPerRepeat(wallSurfaceId));
+    const wallMat = this.terrainMaterials.getMaterial(wallSurfaceId);
 
-    const northWall = new THREE.Mesh(new THREE.BoxGeometry(w3d + 4, wallH, 2.2), wallMat);
+    const nsGeo = new THREE.BoxGeometry(w3d + 4, wallH, 2.2);
+    scaleBoxUvs(nsGeo, (w3d + 4) / (tileW * wallRepeat), wallH / (tileW * wallRepeat));
+    const northWall = new THREE.Mesh(nsGeo, wallMat);
     northWall.position.set(0, wallH / 2, -l3d / 2 - 1);
-    const southWall = northWall.clone();
-    southWall.position.z = l3d / 2 + 1;
+    const southWall = new THREE.Mesh(nsGeo, wallMat);
+    southWall.position.set(0, wallH / 2, l3d / 2 + 1);
 
-    const westWall = new THREE.Mesh(new THREE.BoxGeometry(2.2, wallH, l3d + 4), wallMat);
+    const ewGeo = new THREE.BoxGeometry(2.2, wallH, l3d + 4);
+    scaleBoxUvs(ewGeo, (l3d + 4) / (tileW * wallRepeat), wallH / (tileW * wallRepeat));
+    const westWall = new THREE.Mesh(ewGeo, wallMat);
     westWall.position.set(-w3d / 2 - 1, wallH / 2, 0);
-    const eastWall = westWall.clone();
-    eastWall.position.x = w3d / 2 + 1;
+    const eastWall = new THREE.Mesh(ewGeo, wallMat);
+    eastWall.position.set(w3d / 2 + 1, wallH / 2, 0);
     this.dungeonGroup.add(northWall, southWall, westWall, eastWall);
 
     // Vaulted Cave Ceiling Ribs / Rock Arches (creates true underground claustrophobic atmosphere without blocking TPS camera)
@@ -1020,15 +1176,22 @@ export class SceneRenderer3D {
       const od = ob.depth * WORLD_TO_3D;
       const oh = ob.height * WORLD_TO_3D;
 
-      const customCoverSlot: ModelSlotId =
+      const coverCandidates: ModelSlotId[] =
         ob.kind === 'crate'
-          ? 'prop_crate'
+          ? ['prop_crate']
           : ob.kind === 'bunker_wall'
-          ? 'prop_barricade'
+          ? ['prop_barricade']
           : ob.kind === 'pillar'
-          ? 'prop_pillar'
-          : 'prop_rock';
-      const customCover = customModelRegistry.tryCreateInstance(customCoverSlot);
+          ? ['prop_pillar']
+          : ob.kind === 'crystal'
+          ? ['prop_crystal', 'prop_rock']
+          : ['prop_rock'];
+      let customCover: CustomModelInstance | null = null;
+      for (const candidate of coverCandidates) {
+        if (customModelRegistry.getSlotSignature(candidate) === 'off') continue;
+        customCover = customModelRegistry.tryCreateInstance(candidate);
+        if (customCover) break;
+      }
       if (customCover) {
         customCover.root.position.set(ox, 0, oz);
         this.dungeonGroup.add(customCover.root);
@@ -1165,7 +1328,7 @@ export class SceneRenderer3D {
       if (Math.abs(ch.cx - pCx) > radius + 1 || Math.abs(ch.cy - pCy) > radius + 1) {
         ch.group.visible = false;
         if (this.builtChunks.size > 40) {
-          this.overworldGroup.remove(ch.group);
+          this.disposeBuiltChunk(ch);
           this.builtChunks.delete(key);
         }
       }
@@ -1175,29 +1338,29 @@ export class SceneRenderer3D {
   private buildChunk3D(cx: number, cy: number, now: number): BuiltChunk3D {
     const chunk = this.world.getChunk(cx, cy);
     const group = new THREE.Group();
+    const disposableGeos: THREE.BufferGeometry[] = [];
     const tileW = TILE_SIZE * WORLD_TO_3D;
-
-    // 1. Ground tiles via a single per-chunk InstancedMesh (1 draw call for 256 ground tiles!)
-    const groundGeo = new THREE.PlaneGeometry(tileW + 0.02, tileW + 0.02);
-    groundGeo.rotateX(-Math.PI / 2);
-    const groundMat = new THREE.MeshStandardMaterial({
-      map: this.textures.terrain,
-      roughness: 0.92,
-      metalness: 0.04,
-    });
-    const groundInst = new THREE.InstancedMesh(groundGeo, groundMat, CHUNK_SIZE * CHUNK_SIZE);
-    groundInst.receiveShadow = true;
-
-    const wallPositions: { x: number; z: number; h: number; color: number }[] = [];
     const baseC = cx * CHUNK_SIZE;
     const baseR = cy * CHUNK_SIZE;
 
-    let idx = 0;
+    // 1. Group ground tiles by TerrainSurfaceId for seamless world-space UV merged BufferGeometries
+    // (Typically 1–3 draw calls per chunk, zero grid seams across tiles or chunk borders!)
+    const groundBuckets = new Map<
+      TerrainSurfaceId,
+      Array<{ c: number; r: number; yOff: number }>
+    >();
+    const wallBuckets = new Map<
+      TerrainSurfaceId,
+      Array<{ x: number; z: number; h: number; shade: number }>
+    >();
+
     for (let lr = 0; lr < CHUNK_SIZE; lr++) {
       for (let lc = 0; lc < CHUNK_SIZE; lc++) {
         const t = chunk.tiles[lr * CHUNK_SIZE + lc] as TileType;
-        const wx = (baseC + lc + 0.5) * tileW;
-        const wz = (baseR + lr + 0.5) * tileW;
+        const gc = baseC + lc;
+        const gr = baseR + lr;
+        const wx = (gc + 0.5) * tileW;
+        const wz = (gr + 0.5) * tileW;
         const isWall =
           t === TileType.JUNGLE_CLIFF ||
           t === TileType.DESERT_MESA ||
@@ -1207,49 +1370,135 @@ export class SceneRenderer3D {
           t === TileType.SANDBAG ||
           t === TileType.CRATE;
 
-        const isWater = t === TileType.WATER;
-        const yOff = isWater ? -0.12 : 0;
-
-        _mat4.makeTranslation(wx, yOff, wz);
-        groundInst.setMatrixAt(idx, _mat4);
-        const colHex = TILE_3D_COLORS[t] ?? 0x3f7340;
-        _color.setHex(colHex);
-        // Subtle per-tile checker tonal variance for rich 3D visual texture
-        const shade = ((baseC + lc + baseR + lr) & 1) === 0 ? 1.0 : 0.95;
-        _color.multiplyScalar(shade);
-        groundInst.setColorAt(idx, _color);
-        idx++;
+        const yOff = t === TileType.WATER ? -0.12 : 0;
+        const surfaceId = tileTypeToGroundSurface(t);
+        let bucket = groundBuckets.get(surfaceId);
+        if (!bucket) {
+          bucket = [];
+          groundBuckets.set(surfaceId, bucket);
+        }
+        bucket.push({ c: gc, r: gr, yOff });
 
         if (isWall) {
           const h =
-            t === TileType.SANDBAG ? 0.9 : t === TileType.CRATE ? 1.45 : 3.2 + ((lc * 7 + lr * 13) % 4) * 0.45;
-          wallPositions.push({ x: wx, z: wz, h, color: colHex });
+            t === TileType.SANDBAG
+              ? 0.9
+              : t === TileType.CRATE
+              ? 1.45
+              : 3.2 + ((lc * 7 + lr * 13) % 4) * 0.45;
+          const wallSurface = tileTypeToWallSurface(t);
+          let wb = wallBuckets.get(wallSurface);
+          if (!wb) {
+            wb = [];
+            wallBuckets.set(wallSurface, wb);
+          }
+          const shade = ((lc + lr) & 1) === 0 ? 1.0 : 0.94;
+          wb.push({ x: wx, z: wz, h, shade });
         }
       }
     }
-    groundInst.instanceMatrix.needsUpdate = true;
-    if (groundInst.instanceColor) groundInst.instanceColor.needsUpdate = true;
-    groundInst.computeBoundingSphere();
-    group.add(groundInst);
 
-    // 2. Extruded 3D Walls / Cliffs / Sandbags via 1 InstancedMesh per chunk
-    if (wallPositions.length > 0) {
+    const pad = 0.008;
+    for (const [surfaceId, cells] of groundBuckets.entries()) {
+      const count = cells.length;
+      if (count === 0) continue;
+      const positions = new Float32Array(count * 4 * 3);
+      const normals = new Float32Array(count * 4 * 3);
+      const uvs = new Float32Array(count * 4 * 2);
+      const indices = new Uint16Array(count * 6);
+      const invRepeat = 1 / Math.max(0.5, this.terrainMaterials.getTilesPerRepeat(surfaceId));
+
+      for (let i = 0; i < count; i++) {
+        const cell = cells[i];
+        const x0 = cell.c * tileW - pad;
+        const x1 = (cell.c + 1) * tileW + pad;
+        const z0 = cell.r * tileW - pad;
+        const z1 = (cell.r + 1) * tileW + pad;
+        const y = cell.yOff;
+
+        const u0 = cell.c * invRepeat;
+        const u1 = (cell.c + 1) * invRepeat;
+        const v0 = cell.r * invRepeat;
+        const v1 = (cell.r + 1) * invRepeat;
+
+        const vBase = i * 4;
+        const pOff = vBase * 3;
+        positions[pOff] = x0;
+        positions[pOff + 1] = y;
+        positions[pOff + 2] = z0;
+
+        positions[pOff + 3] = x0;
+        positions[pOff + 4] = y;
+        positions[pOff + 5] = z1;
+
+        positions[pOff + 6] = x1;
+        positions[pOff + 7] = y;
+        positions[pOff + 8] = z1;
+
+        positions[pOff + 9] = x1;
+        positions[pOff + 10] = y;
+        positions[pOff + 11] = z0;
+
+        for (let k = 0; k < 4; k++) {
+          normals[pOff + k * 3] = 0;
+          normals[pOff + k * 3 + 1] = 1;
+          normals[pOff + k * 3 + 2] = 0;
+        }
+
+        const uvOff = vBase * 2;
+        uvs[uvOff] = u0;
+        uvs[uvOff + 1] = v0;
+        uvs[uvOff + 2] = u0;
+        uvs[uvOff + 3] = v1;
+        uvs[uvOff + 4] = u1;
+        uvs[uvOff + 5] = v1;
+        uvs[uvOff + 6] = u1;
+        uvs[uvOff + 7] = v0;
+
+        const idxOff = i * 6;
+        indices[idxOff] = vBase;
+        indices[idxOff + 1] = vBase + 1;
+        indices[idxOff + 2] = vBase + 2;
+        indices[idxOff + 3] = vBase;
+        indices[idxOff + 4] = vBase + 2;
+        indices[idxOff + 5] = vBase + 3;
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geo.setIndex(new THREE.BufferAttribute(indices, 1));
+      geo.computeBoundingSphere();
+      disposableGeos.push(geo);
+
+      const mesh = new THREE.Mesh(geo, this.terrainMaterials.getMaterial(surfaceId));
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+
+    // 2. Extruded 3D Walls / Cliffs / Sandbags grouped by wall surface material
+    for (const [wallSurface, walls] of wallBuckets.entries()) {
+      if (walls.length === 0) continue;
       const boxGeo = new THREE.BoxGeometry(tileW, 1, tileW);
-      const wallMat = new THREE.MeshStandardMaterial({
-        map: this.textures.rockWall,
-        roughness: 0.84,
-        metalness: 0.1,
-      });
-      const wallInst = new THREE.InstancedMesh(boxGeo, wallMat, wallPositions.length);
+      const wallRepeat = Math.max(0.5, this.terrainMaterials.getTilesPerRepeat(wallSurface));
+      scaleBoxUvs(boxGeo, 1 / wallRepeat, 1 / wallRepeat);
+      disposableGeos.push(boxGeo);
+
+      const wallInst = new THREE.InstancedMesh(
+        boxGeo,
+        this.terrainMaterials.getMaterial(wallSurface),
+        walls.length
+      );
       wallInst.castShadow = !this.isSoftwareGl;
       wallInst.receiveShadow = true;
-      for (let i = 0; i < wallPositions.length; i++) {
-        const wp = wallPositions[i];
+      for (let i = 0; i < walls.length; i++) {
+        const wp = walls[i];
         _v1.set(wp.x, wp.h * 0.5, wp.z);
         _scale.set(1, wp.h, 1);
         _mat4.compose(_v1, _quat.identity(), _scale);
         wallInst.setMatrixAt(i, _mat4);
-        _color.setHex(wp.color);
+        _color.setRGB(wp.shade, wp.shade, wp.shade);
         wallInst.setColorAt(i, _color);
       }
       wallInst.instanceMatrix.needsUpdate = true;
@@ -1258,22 +1507,23 @@ export class SceneRenderer3D {
       group.add(wallInst);
     }
 
-    // 3. Natural Composite 3D Props (Trees, Rocks, Buildings, Crates — uses custom GLB if configured)
+    // 3. Natural Composite 3D Props (Trees, Rocks, Buildings, Crates, Campfires, Bushes — custom GLB if configured)
     for (const p of chunk.props) {
       const pm = this.createPropObject(p.kind, p.seed);
       pm.position.set(p.x * WORLD_TO_3D, 0, p.y * WORLD_TO_3D);
       group.add(pm);
     }
 
-    return { key: `${cx},${cy}`, cx, cy, group, lastUsed: now };
+    return { key: `${cx},${cy}`, cx, cy, group, disposableGeos, lastUsed: now };
   }
 
   public render(state: Frame3DState): void {
     if (this.contextLost) return;
     const { dt, elapsedTime, player } = state;
 
-    // Hot-swap static props/portals/dungeon when custom GLB models finish loading or admin updates config
+    // Hot-swap static props/portals/dungeon & animate water UVs
     this.invalidateWorldPropsIfNeeded();
+    this.terrainMaterials.update(dt);
 
     // 1. Switch Overworld vs Cave Dungeon Scene & Atmosphere
     this.ensureDungeonBuilt(state.activeDungeon);
@@ -1338,7 +1588,8 @@ export class SceneRenderer3D {
         );
       }
 
-      // AirDrop
+      // AirDrop (supports custom prop_airdrop model)
+      this.syncCustomAirDropModel();
       if (state.activeAirDrop) {
         this.airDropGroup.visible = true;
         this.airDropGroup.position.set(
@@ -1944,11 +2195,17 @@ export class SceneRenderer3D {
     this.customDroneModel?.dispose();
     this.customDogModel?.dispose();
     this.customChestModel?.dispose();
+    this.customAirDropModel?.dispose();
+    for (const ch of this.builtChunks.values()) {
+      this.disposeBuiltChunk(ch);
+    }
+    this.builtChunks.clear();
     for (const m of this.customNpcModels.values()) m.dispose();
     for (const e of this.enemyRigs.values()) e.customModel?.dispose();
     for (const c of this.cavePortalRigs.values()) c.customModel?.dispose();
     this.domElement.removeEventListener('webglcontextlost', this.boundContextLost);
     this.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);
+    this.terrainMaterials.dispose();
     this.textures.terrain.dispose();
     this.textures.caveFloor.dispose();
     this.textures.bunkerFloor.dispose();

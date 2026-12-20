@@ -30,7 +30,10 @@ async function startServer() {
   app.use(
     '/api',
     (req, res, next) => {
-      if (req.path === '/admin/assets/upload' && req.method.toUpperCase() === 'POST') {
+      if (
+        (req.path === '/admin/assets/upload' || req.path === '/admin/textures/upload') &&
+        req.method.toUpperCase() === 'POST'
+      ) {
         uploadApiRaw(req, res, next);
       } else {
         smallApiRaw(req, res, next);

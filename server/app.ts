@@ -25,14 +25,17 @@ import {
   initModelAssetUpload,
   listAuditLogs,
   listModelAssets,
+  listTerrainTextureAssets,
   MAX_MODEL_BYTES,
   MODEL_CHUNK_BYTES,
   MODEL_READ_BATCH_CHUNKS,
   renameModelAsset,
+  renameTerrainTextureAsset,
   restoreConfigFromAudit,
   saveModelAsset,
   saveModelAssetChunk,
   saveSystemConfig,
+  saveTerrainTextureAsset,
   updateAdminCredential,
 } from './db';
 import {
@@ -805,6 +808,167 @@ export function createApiApp() {
     const deleted = await deleteModelAsset(c.env.DB, id);
     if (!deleted) {
       return c.json({ error: 'Không tìm thấy mô hình cần xoá.' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Terrain & Surface Texture Library (Seamless JPG / PNG / WebP stored in D1)
+  // ---------------------------------------------------------------------------
+  const detectSafeImageMime = (
+    bytes: Uint8Array
+  ): 'image/png' | 'image/jpeg' | 'image/webp' | null => {
+    if (bytes.byteLength < 12) return null;
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    ) {
+      return 'image/png';
+    }
+    // JPEG: FF D8 FF
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    // WebP: RIFF....WEBP
+    if (
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    return null;
+  };
+
+  app.get('/admin/textures', async (c) => {
+    const textures = await listTerrainTextureAssets(c.env.DB);
+    return c.json({ textures });
+  });
+
+  app.post('/admin/textures/upload', async (c) => {
+    const contentType = (c.req.header('Content-Type') ?? '').toLowerCase();
+    let bytes: Uint8Array | null = null;
+    let fileName = 'terrain-texture.webp';
+
+    if (contentType.includes('multipart/form-data')) {
+      try {
+        const form = await c.req.formData();
+        const fileEntry = form.get('file');
+        const customName = form.get('name');
+        if (!(fileEntry instanceof File)) {
+          return c.json({ error: 'Vui lòng chọn file ảnh JPG, PNG hoặc WebP hợp lệ.' }, 400);
+        }
+        bytes = new Uint8Array(await fileEntry.arrayBuffer());
+        fileName =
+          typeof customName === 'string' && customName.trim().length > 0
+            ? customName.trim()
+            : fileEntry.name || fileName;
+      } catch {
+        return c.json({ error: 'Không thể đọc dữ liệu ảnh tải lên.' }, 400);
+      }
+    } else {
+      const rawBuf = await c.req.arrayBuffer();
+      bytes = new Uint8Array(rawBuf);
+      const headerName = c.req.header('X-Texture-Name');
+      if (headerName) {
+        try {
+          fileName = decodeURIComponent(headerName).trim() || fileName;
+        } catch {
+          fileName = headerName.trim() || fileName;
+        }
+      }
+    }
+
+    if (!bytes || bytes.byteLength < 12) {
+      return c.json({ error: 'File ảnh rỗng hoặc không hợp lệ.' }, 400);
+    }
+    const MAX_TEXTURE_BYTES = 4 * 1024 * 1024; // 4 MB max
+    if (bytes.byteLength > MAX_TEXTURE_BYTES) {
+      return c.json({ error: 'Ảnh vượt quá giới hạn 4 MB. Hãy nén ảnh trước khi tải lên.' }, 413);
+    }
+
+    const mimeType = detectSafeImageMime(bytes);
+    if (!mimeType) {
+      return c.json(
+        { error: 'Chỉ chấp nhận ảnh định dạng JPG, PNG hoặc WebP hợp lệ.' },
+        400
+      );
+    }
+
+    const saved = await saveTerrainTextureAsset(c.env.DB, {
+      name: fileName,
+      mimeType,
+      bytes,
+      actor: c.get('adminActor'),
+    });
+    return c.json({ ok: true, texture: saved }, 201);
+  });
+
+  app.patch('/admin/textures/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!/^tex_[a-zA-Z0-9_-]{4,60}$/.test(id)) {
+      return c.json({ error: 'ID ảnh bề mặt không hợp lệ.' }, 400);
+    }
+    let body: { name?: unknown } = {};
+    try {
+      body = (await c.req.json()) as { name?: unknown };
+    } catch {
+      return c.json({ error: 'Payload đổi tên không hợp lệ.' }, 400);
+    }
+    const cleanName = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+    if (!cleanName) {
+      return c.json({ error: 'Tên ảnh không được để trống.' }, 400);
+    }
+    const updated = await renameTerrainTextureAsset(c.env.DB, id, cleanName);
+    if (!updated) {
+      return c.json({ error: 'Không tìm thấy ảnh bề mặt cần đổi tên.' }, 404);
+    }
+
+    const targetUrl = `/api/assets/${id}`;
+    const currentEnv = await getSystemConfigEnvelope(c.env.DB);
+    const nextConfig = JSON.parse(JSON.stringify(currentEnv.config)) as SystemConfig;
+    let updatedSlots = 0;
+    if (nextConfig.terrainTextures?.slots) {
+      for (const slot of Object.values(nextConfig.terrainTextures.slots)) {
+        if (slot && slot.imageUrl === targetUrl && slot.assetName !== updated.name) {
+          slot.assetName = updated.name;
+          updatedSlots += 1;
+        }
+      }
+    }
+    let finalEnvelope = currentEnv;
+    if (updatedSlots > 0) {
+      finalEnvelope = await saveSystemConfig(
+        c.env.DB,
+        nextConfig,
+        c.get('adminActor'),
+        'update',
+        `Đổi tên ảnh bề mặt thành "${updated.name}"`
+      );
+    }
+    return c.json({ ok: true, texture: updated, updatedSlots, envelope: finalEnvelope });
+  });
+
+  app.delete('/admin/textures/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!/^tex_[a-zA-Z0-9_-]{4,60}$/.test(id)) {
+      return c.json({ error: 'ID ảnh bề mặt không hợp lệ.' }, 400);
+    }
+    const deleted = await deleteModelAsset(c.env.DB, id);
+    if (!deleted) {
+      return c.json({ error: 'Không tìm thấy ảnh bề mặt cần xoá.' }, 404);
     }
     return c.json({ ok: true });
   });

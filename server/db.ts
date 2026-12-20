@@ -3,6 +3,7 @@ import {
   cloneDefaultSystemConfig,
   sanitizeSystemConfig,
   StoredModelAssetSummary,
+  StoredTextureAssetSummary,
   summarizeConfigDiff,
   SystemConfig,
   SystemConfigEnvelope,
@@ -557,7 +558,7 @@ export async function listModelAssets(db: D1Database): Promise<StoredModelAssetS
   await ensureSchema(db);
   const res = await db
     .prepare(
-      'SELECT id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by FROM model_assets ORDER BY created_at DESC LIMIT 120'
+      "SELECT id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by FROM model_assets WHERE source != 'texture' ORDER BY created_at DESC LIMIT 120"
     )
     .all<ModelAssetRow>();
 
@@ -571,6 +572,115 @@ export async function listModelAssets(db: D1Database): Promise<StoredModelAssetS
     createdAt: row.created_at,
     createdBy: row.created_by,
   }));
+}
+
+export async function saveTerrainTextureAsset(
+  db: D1Database,
+  input: {
+    name: string;
+    mimeType: 'image/webp' | 'image/jpeg' | 'image/png';
+    bytes: Uint8Array;
+    actor: string;
+  }
+): Promise<StoredTextureAssetSummary> {
+  await ensureSchema(db);
+  const id = `tex_${randomHex(10)}`;
+  const cleanName = input.name.trim().slice(0, 80) || `${id}.webp`;
+  const byteSize = input.bytes.byteLength;
+  const chunkCount = Math.max(1, Math.ceil(byteSize / MODEL_CHUNK_BYTES));
+  const now = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO model_assets (id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by)
+       VALUES (?, ?, 'texture', ?, ?, ?, NULL, ?, ?)`
+    )
+    .bind(id, cleanName, input.mimeType, byteSize, chunkCount, now, input.actor)
+    .run();
+
+  try {
+    for (let i = 0; i < chunkCount; i++) {
+      const start = i * MODEL_CHUNK_BYTES;
+      const end = Math.min(byteSize, start + MODEL_CHUNK_BYTES);
+      const slice = input.bytes.subarray(start, end);
+      const encoded = encodeChunkBase64(slice);
+      await db
+        .prepare('INSERT INTO model_asset_chunks (asset_id, chunk_index, data) VALUES (?, ?, ?)')
+        .bind(id, i, encoded)
+        .run();
+    }
+  } catch (err) {
+    try {
+      await db.prepare('DELETE FROM model_asset_chunks WHERE asset_id = ?').bind(id).run();
+      await db.prepare('DELETE FROM model_assets WHERE id = ?').bind(id).run();
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+
+  return {
+    id,
+    name: cleanName,
+    url: `/api/assets/${id}`,
+    mimeType: input.mimeType,
+    byteSize,
+    createdAt: now,
+    createdBy: input.actor,
+  };
+}
+
+export async function listTerrainTextureAssets(db: D1Database): Promise<StoredTextureAssetSummary[]> {
+  await ensureSchema(db);
+  const res = await db
+    .prepare(
+      "SELECT id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by FROM model_assets WHERE source = 'texture' ORDER BY created_at DESC LIMIT 120"
+    )
+    .all<ModelAssetRow>();
+
+  return (res.results ?? []).map((row) => ({
+    id: row.id,
+    name: row.name,
+    url: `/api/assets/${row.id}`,
+    mimeType: row.mime_type || 'image/webp',
+    byteSize: Number(row.byte_size) || 0,
+    createdAt: row.created_at,
+    createdBy: row.created_by,
+  }));
+}
+
+export async function renameTerrainTextureAsset(
+  db: D1Database,
+  id: string,
+  newName: string
+): Promise<StoredTextureAssetSummary | null> {
+  await ensureSchema(db);
+  const cleanName = newName.trim().slice(0, 80);
+  if (!cleanName) return null;
+
+  const res = await db
+    .prepare("UPDATE model_assets SET name = ? WHERE id = ? AND source = 'texture'")
+    .bind(cleanName, id)
+    .run();
+  if ((res.meta?.changes ?? 0) === 0) return null;
+
+  const row = await db
+    .prepare(
+      "SELECT id, name, source, mime_type, byte_size, chunk_count, tripo_task_id, created_at, created_by FROM model_assets WHERE id = ? AND source = 'texture'"
+    )
+    .bind(id)
+    .first<ModelAssetRow>();
+  if (!row) return null;
+
+  return {
+    id: row.id,
+    name: row.name,
+    url: `/api/assets/${row.id}`,
+    mimeType: row.mime_type || 'image/webp',
+    byteSize: Number(row.byte_size) || 0,
+    createdAt: row.created_at,
+    createdBy: row.created_by,
+  };
 }
 
 function toUint8ArrayChunk(val: unknown): Uint8Array {

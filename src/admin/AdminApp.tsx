@@ -8,6 +8,7 @@ import {
   Globe,
   History,
   KeyRound,
+  Layers,
   LogOut,
   Menu,
   Minus,
@@ -48,6 +49,7 @@ import {
   setupInitialAdminPassword,
 } from './adminApi';
 import { ModelStudioSection } from './ModelStudioSection';
+import { TerrainTextureStudio } from './TerrainTextureStudio';
 
 type SectionId =
   | 'difficulty'
@@ -56,6 +58,7 @@ type SectionId =
   | 'world'
   | 'dungeons'
   | 'models3d'
+  | 'textures'
   | 'weapons'
   | 'general'
   | 'audit';
@@ -103,6 +106,12 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Kho Mô Hình 3D (Tripo)',
     description: 'Thay thế nhân vật, quái, Boss & cây đá bằng file .glb từ máy hoặc Tripo3D API',
     icon: Box,
+  },
+  {
+    id: 'textures',
+    label: 'Mặt Đất & Bề Mặt',
+    description: 'Thay ảnh thảm cỏ, mặt băng, sa mạc, mặt nước, vách đá và sàn hang động',
+    icon: Layers,
   },
   {
     id: 'weapons',
@@ -1753,6 +1762,17 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onNavigateGame }) => {
               {/* SECTION 5C: 3D MODEL ASSET STUDIO (TRIPO & LOCAL GLB) */}
               {activeSection === 'models3d' && isAuthenticated && (
                 <ModelStudioSection
+                  token={token ?? ''}
+                  draft={draft}
+                  setDraft={setDraft}
+                  onFeedback={setFeedback}
+                  onEnvelopeSynced={setEnvelope}
+                />
+              )}
+
+              {/* SECTION 5D: TERRAIN & SURFACE TEXTURE STUDIO */}
+              {activeSection === 'textures' && isAuthenticated && (
+                <TerrainTextureStudio
                   token={token ?? ''}
                   draft={draft}
                   setDraft={setDraft}
