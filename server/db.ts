@@ -9,7 +9,7 @@ import {
   SystemConfigEnvelope,
 } from '../shared/systemConfig';
 import { randomHex } from './crypto';
-import { D1Database } from './types';
+import { D1Database, D1PreparedStatement } from './types';
 
 let schemaInitialized = false;
 
@@ -360,13 +360,34 @@ export const MAX_MODEL_BYTES = 80 * 1024 * 1024; // 80 MB max via chunked upload
 export const MODEL_READ_BATCH_CHUNKS = 8; // Read 8 chunks (~2 MB raw) per D1 query
 
 function encodeChunkBase64(bytes: Uint8Array): string {
-  const step = 0x8000;
+  // 8 KB keeps String.fromCharCode under the Workers argument-stack limit.
+  const step = 0x2000;
   let binary = '';
   for (let i = 0; i < bytes.byteLength; i += step) {
     const sub = bytes.subarray(i, Math.min(bytes.byteLength, i + step));
     binary += String.fromCharCode(...sub);
   }
   return `b64:${btoa(binary)}`;
+}
+
+async function insertModelChunks(db: D1Database, assetId: string, bytes: Uint8Array): Promise<void> {
+  // Eight rows per round trip stays under the Worker subrequest cap for an 80 MB GLB.
+  const batchSize = 8;
+  let index = 0;
+  for (let offset = 0; offset < bytes.byteLength; ) {
+    const statements: D1PreparedStatement[] = [];
+    for (let n = 0; n < batchSize && offset < bytes.byteLength; n += 1) {
+      const end = Math.min(bytes.byteLength, offset + MODEL_CHUNK_BYTES);
+      statements.push(
+        db
+          .prepare('INSERT INTO model_asset_chunks (asset_id, chunk_index, data) VALUES (?, ?, ?)')
+          .bind(assetId, index, encodeChunkBase64(bytes.subarray(offset, end)))
+      );
+      index += 1;
+      offset = end;
+    }
+    await db.batch(statements);
+  }
 }
 
 function decodeBase64ToBytes(b64: string): Uint8Array {
@@ -522,16 +543,7 @@ export async function saveModelAsset(
     .run();
 
   try {
-    for (let i = 0; i < chunkCount; i++) {
-      const start = i * MODEL_CHUNK_BYTES;
-      const end = Math.min(byteSize, start + MODEL_CHUNK_BYTES);
-      const slice = input.bytes.subarray(start, end);
-      const encoded = encodeChunkBase64(slice);
-      await db
-        .prepare('INSERT INTO model_asset_chunks (asset_id, chunk_index, data) VALUES (?, ?, ?)')
-        .bind(id, i, encoded)
-        .run();
-    }
+    await insertModelChunks(db, id, input.bytes);
   } catch (err) {
     try {
       await db.prepare('DELETE FROM model_asset_chunks WHERE asset_id = ?').bind(id).run();

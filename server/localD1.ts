@@ -77,6 +77,20 @@ export function createLocalSqliteD1(dbFilePath: string): D1Database {
     prepare(query: string): D1PreparedStatement {
       return new LocalD1Statement(sqlite, query);
     },
+    async batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
+      const results: D1Result<T>[] = [];
+      sqlite.exec('BEGIN');
+      try {
+        for (const statement of statements) {
+          results.push((await statement.run()) as D1Result<T>);
+        }
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    },
     async exec(query: string): Promise<{ count: number; duration: number }> {
       const start = performance.now();
       sqlite.exec(query);
