@@ -39,6 +39,7 @@ import {
   WEAPONS,
 } from '../game/data';
 import { GearSetId, HudSnapshot, PerkId, ToastMessage, WeaponId } from '../game/types';
+import { GraphicsQualityMode } from '../game/vfx3d';
 import {
   clientToLocal,
   computeLogicalViewport,
@@ -66,10 +67,12 @@ interface CombatHudProps {
   world: EarthWorld | null;
   toasts: ToastMessage[];
   muted: boolean;
+  graphicsQuality: GraphicsQualityMode;
   isRecording: boolean;
   recordSeconds: number;
   onTakeScreenshot: () => void;
   onToggleRecord: () => void;
+  onToggleGraphicsQuality: () => void;
   onToggleMute: () => void;
   onPause: () => void;
   onOpenCharacter: () => void;
@@ -168,10 +171,12 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   world,
   toasts,
   muted,
+  graphicsQuality,
   isRecording,
   recordSeconds,
   onTakeScreenshot,
   onToggleRecord,
+  onToggleGraphicsQuality,
   onToggleMute,
   onPause,
   onOpenCharacter,
@@ -914,6 +919,25 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                   ) : (
                     <Video className="h-4 w-4" />
                   )}
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleGraphicsQuality}
+                  className={`flex items-center justify-center border active:scale-95 cursor-pointer ${
+                    isNarrowPortrait ? 'h-8 w-8' : 'h-9 w-9'
+                  } ${
+                    graphicsQuality === 'high'
+                      ? 'border-amber-400/70 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                      : 'border-slate-700/90 bg-[#0F1419]/90 text-slate-400 hover:bg-slate-800'
+                  }`}
+                  title={
+                    graphicsQuality === 'high'
+                      ? 'Đồ họa: Cao (Bloom + Ánh sáng động) — Nhấn để chuyển Mượt'
+                      : 'Đồ họa: Mượt (60 FPS) — Nhấn để bật Cao (Bloom)'
+                  }
+                  aria-label="Chuyển chất lượng đồ họa"
+                >
+                  <Sparkles className="h-4 w-4" />
                 </button>
                 <button
                   type="button"

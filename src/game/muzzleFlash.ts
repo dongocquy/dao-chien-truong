@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getMuzzleStarTexture, getSoftGlowTexture } from './vfx3d';
 
 /**
  * Muzzle flash for a skinned GLB hero whose gun is skinned to the right hand.
@@ -60,25 +61,56 @@ export function attachMuzzleFlash(model: THREE.Object3D): MuzzleFlash | null {
   anchor.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), barrel);
   anchor.scale.setScalar(1 / worldScale);
 
-  const material = new THREE.MeshBasicMaterial({
-    color: 0xffb020,
+  const starTex = getMuzzleStarTexture();
+  const glowTex = getSoftGlowTexture();
+
+  const streakMaterial = new THREE.MeshBasicMaterial({
+    map: starTex,
+    color: new THREE.Color(1.9, 1.32, 0.55), // HDR boost for selective bloom
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.96,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
   });
-  const coreMaterial = material.clone();
-  coreMaterial.color.set(0xfff3b0);
-  const flameGeometry = new THREE.ConeGeometry(0.09, 0.42, 7, 1, true);
-  flameGeometry.rotateX(Math.PI / 2); // point along +Z
-  flameGeometry.translate(0, 0, 0.21);
-  const coreGeometry = new THREE.OctahedronGeometry(0.09, 0);
+  const coreMaterial = new THREE.MeshBasicMaterial({
+    map: glowTex,
+    color: new THREE.Color(2.4, 2.25, 1.8), // Blazing incandescent core
+    transparent: true,
+    opacity: 0.98,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+
+  // Crossed axial flash blades along +Z + front radial star burst
+  const bladeHGeo = new THREE.PlaneGeometry(0.46, 0.28);
+  bladeHGeo.rotateY(Math.PI / 2);
+  bladeHGeo.translate(0, 0, 0.22);
+
+  const bladeVGeo = new THREE.PlaneGeometry(0.46, 0.28);
+  bladeVGeo.rotateY(Math.PI / 2);
+  bladeVGeo.rotateZ(Math.PI / 2);
+  bladeVGeo.translate(0, 0, 0.22);
+
+  const frontBurstGeo = new THREE.PlaneGeometry(0.36, 0.36);
+  frontBurstGeo.translate(0, 0, 0.06);
+
+  const coreGlowGeo = new THREE.PlaneGeometry(0.24, 0.24);
+  coreGlowGeo.translate(0, 0, 0.08);
 
   const flame = new THREE.Group();
-  flame.add(new THREE.Mesh(flameGeometry, material), new THREE.Mesh(coreGeometry, coreMaterial));
+  flame.add(
+    new THREE.Mesh(bladeHGeo, streakMaterial),
+    new THREE.Mesh(bladeVGeo, streakMaterial),
+    new THREE.Mesh(frontBurstGeo, streakMaterial),
+    new THREE.Mesh(coreGlowGeo, coreMaterial)
+  );
   flame.visible = false;
   // The light stays in the scene and only changes intensity: toggling it would recompile shaders
-  const light = new THREE.PointLight(0xffa640, 0, 5, 2);
+  const light = new THREE.PointLight(0xffa94d, 0, 7.5, 2);
   anchor.add(flame, light);
   hand.add(anchor);
 
@@ -124,18 +156,23 @@ export function attachMuzzleFlash(model: THREE.Object3D): MuzzleFlash | null {
       return anchor.getWorldPosition(target);
     },
     update(strength: number) {
-      flame.visible = strength > 0;
-      light.intensity = strength * 6;
-      if (strength > 0) {
+      flame.visible = strength > 0.02;
+      light.intensity = strength * 5.2;
+      if (strength > 0.02) {
         flame.rotation.z = Math.random() * Math.PI * 2;
-        flame.scale.setScalar(0.75 + Math.random() * 0.5);
+        const s = (0.72 + Math.random() * 0.45) * (0.65 + strength * 0.45);
+        flame.scale.setScalar(s);
+        streakMaterial.opacity = Math.min(1, strength * 1.15);
+        coreMaterial.opacity = Math.min(1, strength * 1.2);
       }
     },
     dispose() {
       hand.remove(anchor);
-      flameGeometry.dispose();
-      coreGeometry.dispose();
-      material.dispose();
+      bladeHGeo.dispose();
+      bladeVGeo.dispose();
+      frontBurstGeo.dispose();
+      coreGlowGeo.dispose();
+      streakMaterial.dispose();
       coreMaterial.dispose();
     },
   };

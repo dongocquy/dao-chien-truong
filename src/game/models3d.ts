@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DungeonThemeId } from '../../shared/systemConfig';
 import { DUNGEON_THEME_PALETTES } from './dungeon';
 import { EnemyKind, WeaponId } from './types';
+import { createEnergyRingMaterial, createFresnelBeaconMaterial } from './vfx3d';
 import { WorldProp } from './worldMap';
 
 export interface CommandoRig {
@@ -1057,13 +1058,16 @@ export function buildCavePortalModel(theme: DungeonThemeId, shadowTex: THREE.Tex
 
   // Swirling Energy Vortex inside the cave mouth
   const vortex = new THREE.Mesh(
-    new THREE.CircleGeometry(1.85, 24),
-    new THREE.MeshBasicMaterial({
+    new THREE.PlaneGeometry(3.8, 3.8),
+    createEnergyRingMaterial({
       color: palette.accentColor,
-      transparent: true,
-      opacity: 0.45,
-      side: THREE.DoubleSide,
-      depthWrite: false,
+      opacity: 0.92,
+      ringRadius: 0.78,
+      ringWidth: 0.14,
+      fillAlpha: 0.34,
+      scanSpeed: 2.8,
+      segments: 6,
+      hdrBoost: 1.85,
     })
   );
   vortex.position.set(0, 2.05, 0.15);
@@ -1074,18 +1078,12 @@ export function buildCavePortalModel(theme: DungeonThemeId, shadowTex: THREE.Tex
   );
   outerRing.position.set(0, 2.05, 0.18);
 
-  // Tall skyward light beacon so players spot Cave Bí Cảnh from across the 3D world
+  // Tall soft volumetric Fresnel skyward light beacon
   const beacon = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.12, 0.55, 18, 12, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: palette.accentColor,
-      transparent: true,
-      opacity: 0.22,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    })
+    new THREE.CylinderGeometry(0.28, 0.95, 19, 18, 1, true),
+    createFresnelBeaconMaterial(palette.accentColor, 0.44)
   );
-  beacon.position.set(0, 9.2, 0);
+  beacon.position.set(0, 9.6, 0);
 
   root.add(leftPillar, rightPillar, lintel, backDark, cryL, cryR, vortex, outerRing, beacon);
   return { root, vortex, outerRing, beacon };
@@ -1122,16 +1120,11 @@ export function buildTreasureChestModel(accentHex: string, shadowTex: THREE.Text
   clasp.position.set(0, 0.65, 0.48);
 
   const beacon = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.08, 0.48, 8.5, 10, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0xfbbf24,
-      transparent: true,
-      opacity: 0.26,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    })
+    new THREE.CylinderGeometry(0.22, 0.72, 9.0, 16, 1, true),
+    createFresnelBeaconMaterial(0xfbbf24, 0.52)
   );
-  beacon.position.y = 4.4;
+  beacon.position.y = 4.6;
+  beacon.name = 'chest_beacon';
 
   g.add(base, lid, seam, clasp, beacon);
   return g;

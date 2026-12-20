@@ -67,6 +67,7 @@ import {
   RenderTelegraph,
 } from './renderer25d';
 import { SceneRenderer3D } from './renderer3d';
+import { GraphicsQualityMode } from './vfx3d';
 import { soundEngine } from './sound';
 import {
   AchievementId,
@@ -399,12 +400,13 @@ export class GameEngine {
   constructor(
     container: HTMLElement,
     initialSave: SavedGameState | null,
-    callbacks: EngineCallbacks
+    callbacks: EngineCallbacks,
+    initialGraphicsQuality: GraphicsQualityMode = 'high'
   ) {
     this.container = container;
     this.callbacks = callbacks;
     this.world = new EarthWorld();
-    this.renderer3d = new SceneRenderer3D(container, this.world);
+    this.renderer3d = new SceneRenderer3D(container, this.world, initialGraphicsQuality);
 
     const save = initialSave ?? createNewSaveState();
     this.gear = {
@@ -735,6 +737,14 @@ export class GameEngine {
     window.removeEventListener('resize', this.boundResize);
     window.removeEventListener('orientationchange', this.boundResize);
     window.removeEventListener(LANDSCAPE_STAGE_RESIZE_EVENT, this.boundResize);
+  }
+
+  public getGraphicsQuality(): GraphicsQualityMode {
+    return this.renderer3d.getGraphicsQuality();
+  }
+
+  public setGraphicsQuality(mode: GraphicsQualityMode): void {
+    this.renderer3d.setGraphicsQuality(mode);
   }
 
   private resizeCanvas(): void {

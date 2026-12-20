@@ -1,8 +1,21 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { DungeonConfigItem, ModelSlotId, TerrainSurfaceId } from '../../shared/systemConfig';
 import { CustomModelInstance, customModelRegistry, MotionState } from './customModels';
 import { attachMuzzleFlash, type MuzzleFlash } from './muzzleFlash';
+import {
+  CombatLightPool,
+  createEnergyRingMaterial,
+  createFresnelBeaconMaterial,
+  GraphicsQualityMode,
+  LightningRibbonPool,
+  ParticleVfxSystem,
+  ProjectileVfxSystem,
+} from './vfx3d';
 import { EARTH_LANDMARKS, NPCS, RARITY_CONFIG, TILE_SIZE } from './data';
 import { DungeonArenaLayout } from './dungeon';
 import {
@@ -308,6 +321,10 @@ export class SceneRenderer3D {
   public readonly overlayCanvas: HTMLCanvasElement;
   private overlayCtx: CanvasRenderingContext2D;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private composerTarget: THREE.WebGLRenderTarget | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private graphicsQuality: GraphicsQualityMode = 'high';
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private textures: ProceduralTextureSet;
@@ -317,6 +334,7 @@ export class SceneRenderer3D {
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private rimLight: THREE.DirectionalLight;
+  private combatLights!: CombatLightPool;
   private fog: THREE.FogExp2;
   private skyColor = new THREE.Color(0x7ab4d8);
   private fogColor = new THREE.Color(0x8bc1de);
@@ -340,7 +358,10 @@ export class SceneRenderer3D {
     { rig: CavePortalRig; cfg: DungeonConfigItem; customModel: CustomModelInstance | null }
   >();
   private arenaBoundaryMesh: THREE.Mesh;
+  private arenaRingMat: THREE.ShaderMaterial;
   private airDropGroup: THREE.Group;
+  private airDropBeaconMat: THREE.ShaderMaterial | null = null;
+  private airDropRingMat: THREE.ShaderMaterial | null = null;
 
   // Player & Companions (with live Tripo/GLB custom model overrides)
   private commando: CommandoRig;
@@ -362,13 +383,17 @@ export class SceneRenderer3D {
     { rig: EnemyRig; kind: EnemyKind; isElite: boolean; customModel: CustomModelInstance | null }
   >();
 
-  // Pooled Combat FX
-  private projectileMesh: THREE.InstancedMesh;
-  private particleMesh: THREE.InstancedMesh;
+  // Upgraded HDR / Shader Combat VFX Systems
+  private projectileVfx: ProjectileVfxSystem;
+  private particleVfx: ParticleVfxSystem;
+  private lightningVfx: LightningRibbonPool;
   private grenadePool: THREE.Mesh[] = [];
   private telegraphPool: THREE.Mesh[] = [];
+  private telegraphMats: THREE.ShaderMaterial[] = [];
   private pickupPool: THREE.Group[] = [];
-  private lightningLines: THREE.Line[] = [];
+  private pickupRingMats: THREE.ShaderMaterial[] = [];
+  private prevShotFlash = 0;
+  private lastBlastLightAt = 0;
 
   // Camera smoothing state
   private camPos = new THREE.Vector3(0, 4, 8);
@@ -386,9 +411,10 @@ export class SceneRenderer3D {
   private boundContextLost: (e: Event) => void;
   private boundContextRestored: () => void;
 
-  constructor(container: HTMLElement, world: EarthWorld) {
+  constructor(container: HTMLElement, world: EarthWorld, initialQuality: GraphicsQualityMode = 'high') {
     this.world = world;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.graphicsQuality = this.isSoftwareGl ? 'smooth' : initialQuality;
 
     this.width = container.clientWidth || window.innerWidth;
     this.height = container.clientHeight || window.innerHeight;
@@ -427,9 +453,10 @@ export class SceneRenderer3D {
     this.fog = new THREE.FogExp2(this.fogColor.getHex(), 0.0115);
     this.scene.fog = this.fog;
 
-    // Mandatory Studio Environment Reflection for metallic PBR weapons/armor
+    // Mandatory Studio Environment Reflection for metallic PBR weapons/armor (Tripo 3D models)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.88;
     pmrem.dispose();
 
     this.camera = new THREE.PerspectiveCamera(58, this.width / Math.max(1, this.height), 0.2, 220);
@@ -438,14 +465,16 @@ export class SceneRenderer3D {
     this.textures = createProceduralTextures(Math.min(8, maxAniso));
     this.terrainMaterials = new TerrainMaterialRegistry(Math.min(8, maxAniso));
 
-    // Warm/Cool 3-Point Outdoor Lighting Rig
+    // Warm/Cool 3-Point Outdoor Lighting Rig tuned for PBR Tripo 3D models
     this.hemiLight = new THREE.HemisphereLight(0xaad6f5, 0x3b4d38, 0.85);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 1.55);
+    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 1.65);
     this.sunLight.position.set(22, 38, 18);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    const isMobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
+    const shadowRes = !this.isSoftwareGl && this.graphicsQuality === 'high' && !isMobile ? 2048 : 1024;
+    this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 95;
     const d = 26;
@@ -453,14 +482,43 @@ export class SceneRenderer3D {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.024;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
+    // Cool rim backlight separates dark metallic Tripo armor silhouettes from terrain
+    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.62);
     this.rimLight.position.set(-24, 18, -22);
     this.scene.add(this.rimLight);
+
+    // Dynamic pooled combat PointLights (cast real explosion & weapon light onto PBR models)
+    this.combatLights = new CombatLightPool(this.scene, 4);
+
+    // Selective HDR Bloom Post-Processing Pipeline (GPU only; skipped on software WebGL)
+    if (!this.isSoftwareGl) {
+      const target = new THREE.WebGLRenderTarget(this.width, this.height, {
+        type: THREE.HalfFloatType,
+        samples: isMobile ? 0 : 4,
+      });
+      this.composerTarget = target;
+      const composer = new EffectComposer(this.renderer, target);
+      composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      composer.setSize(this.width, this.height);
+      composer.addPass(new RenderPass(this.scene, this.camera));
+
+      // Half-resolution Bloom with threshold 1.05 -> only HDR VFX (>1.0) glow softly!
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(this.width / 2)), Math.max(1, Math.floor(this.height / 2))),
+        0.52, // strength
+        0.42, // radius
+        1.05  // selective HDR threshold
+      );
+      composer.addPass(bloomPass);
+      composer.addPass(new OutputPass());
+      this.composer = composer;
+      this.bloomPass = bloomPass;
+    }
 
     // Extended outdoor horizon ground skirt (no void cliff edge!)
     this.horizonSkirt = new THREE.Mesh(
@@ -476,19 +534,20 @@ export class SceneRenderer3D {
     this.horizonSkirt.receiveShadow = true;
     this.overworldGroup.add(this.horizonSkirt);
 
-    // Arena ring indicator
-    this.arenaBoundaryMesh = new THREE.Mesh(
-      new THREE.RingGeometry(22.4, 23.0, 48),
-      new THREE.MeshBasicMaterial({
-        color: 0xf59e0b,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.7,
-        depthWrite: false,
-      })
-    );
+    // Soft GLSL Energy Arena Boundary Ring
+    this.arenaRingMat = createEnergyRingMaterial({
+      color: 0xf59e0b,
+      opacity: 0.85,
+      ringRadius: 0.94,
+      ringWidth: 0.025,
+      fillAlpha: 0.03,
+      scanSpeed: 1.6,
+      segments: 16,
+      hdrBoost: 1.6,
+    });
+    this.arenaBoundaryMesh = new THREE.Mesh(new THREE.PlaneGeometry(48.5, 48.5), this.arenaRingMat);
     this.arenaBoundaryMesh.rotation.x = -Math.PI / 2;
-    this.arenaBoundaryMesh.position.y = 0.1;
+    this.arenaBoundaryMesh.position.y = 0.11;
     this.arenaBoundaryMesh.visible = false;
     this.overworldGroup.add(this.arenaBoundaryMesh);
 
@@ -519,34 +578,22 @@ export class SceneRenderer3D {
     this.dogRig = buildRobotDogModel(this.textures.contactShadow);
     this.dynamicGroup.add(this.commando.root, this.droneRig.root, this.dogRig.root);
 
-    // Instanced Projectiles (up to 240 simultaneous tracers)
-    this.projectileMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.14, 0.14, 0.85),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      240
-    );
-    this.projectileMesh.count = 0;
-    this.projectileMesh.frustumCulled = false;
-    this.dynamicGroup.add(this.projectileMesh);
+    // Upgraded HDR Tapered 3D Projectiles (Outer Plasma Streak + White-Hot Core)
+    this.projectileVfx = new ProjectileVfxSystem(240);
+    this.dynamicGroup.add(this.projectileVfx.group);
 
-    // Instanced Particles (up to 260 sparks/smoke/debris)
-    this.particleMesh = new THREE.InstancedMesh(
-      new THREE.OctahedronGeometry(0.18, 0),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      260
-    );
-    this.particleMesh.count = 0;
-    this.particleMesh.frustumCulled = false;
-    this.dynamicGroup.add(this.particleMesh);
+    // Upgraded 3-Layer Soft Particles (Additive Sparks + Expanding Shockwaves + Soft Smoke)
+    this.particleVfx = new ParticleVfxSystem();
+    this.dynamicGroup.add(this.particleVfx.group);
 
     // Grenade pool
-    const grenGeo = new THREE.SphereGeometry(0.22, 8, 8);
+    const grenGeo = new THREE.SphereGeometry(0.22, 10, 10);
     const grenMat = new THREE.MeshStandardMaterial({
       color: 0xf97316,
-      emissive: 0xea580c,
-      emissiveIntensity: 1.4,
-      roughness: 0.3,
-      metalness: 0.6,
+      emissive: 0xff6b00,
+      emissiveIntensity: 2.2,
+      roughness: 0.28,
+      metalness: 0.65,
     });
     for (let i = 0; i < 16; i++) {
       const m = new THREE.Mesh(grenGeo, grenMat);
@@ -555,77 +602,72 @@ export class SceneRenderer3D {
       this.grenadePool.push(m);
     }
 
-    // Telegraph ground rings pool
-    const teleGeo = new THREE.RingGeometry(0.82, 1.0, 28);
+    // Soft GLSL Telegraph Danger Ground Rings (smooth Gaussian edge + radial charge wave)
+    const teleGeo = new THREE.PlaneGeometry(2.15, 2.15);
     for (let i = 0; i < 20; i++) {
-      const m = new THREE.Mesh(
-        teleGeo,
-        new THREE.MeshBasicMaterial({
-          color: 0xef4444,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.65,
-          depthWrite: false,
-        })
-      );
+      const mat = createEnergyRingMaterial({
+        color: 0xef4444,
+        opacity: 0.88,
+        ringRadius: 0.86,
+        ringWidth: 0.085,
+        fillAlpha: 0.2,
+        scanSpeed: 2.8,
+        segments: 8,
+        hdrBoost: 1.7,
+      });
+      const m = new THREE.Mesh(teleGeo, mat);
       m.rotation.x = -Math.PI / 2;
       m.position.y = 0.09;
       m.visible = false;
+      m.renderOrder = 7;
       this.dynamicGroup.add(m);
       this.telegraphPool.push(m);
+      this.telegraphMats.push(mat);
     }
 
-    // Pickup pool
+    // Pickup pool with soft rarity energy aura rings
+    const pickupRingGeo = new THREE.PlaneGeometry(1.35, 1.35);
     for (let i = 0; i < 48; i++) {
       const g = new THREE.Group();
       const box = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.32, 0),
+        new THREE.OctahedronGeometry(0.3, 0),
         new THREE.MeshStandardMaterial({
           color: 0xfbbf24,
           emissive: 0xf59e0b,
-          emissiveIntensity: 1.1,
-          roughness: 0.25,
-          metalness: 0.7,
+          emissiveIntensity: 1.65,
+          roughness: 0.2,
+          metalness: 0.78,
         })
       );
       box.position.y = 0.55;
       box.name = 'pk_core';
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.38, 0.5, 16),
-        new THREE.MeshBasicMaterial({
-          color: 0xfbbf24,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.55,
-          depthWrite: false,
-        })
-      );
+      const ringMat = createEnergyRingMaterial({
+        color: 0xfbbf24,
+        opacity: 0.85,
+        ringRadius: 0.72,
+        ringWidth: 0.16,
+        fillAlpha: 0.22,
+        scanSpeed: 2.0,
+        segments: 0,
+        hdrBoost: 1.55,
+      });
+      const ring = new THREE.Mesh(pickupRingGeo, ringMat);
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.06;
+      ring.position.y = 0.07;
       ring.name = 'pk_ring';
+      ring.renderOrder = 6;
       g.add(box, ring);
       g.visible = false;
       this.dynamicGroup.add(g);
       this.pickupPool.push(g);
+      this.pickupRingMats.push(ringMat);
     }
 
-    // Lightning Arcs pool
-    for (let i = 0; i < 16; i++) {
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(),
-        new THREE.Vector3(),
-        new THREE.Vector3(),
-        new THREE.Vector3(),
-      ]);
-      const line = new THREE.Line(
-        geo,
-        new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.9 })
-      );
-      line.visible = false;
-      line.frustumCulled = false;
-      this.dynamicGroup.add(line);
-      this.lightningLines.push(line);
-    }
+    // Volumetric Electric Lightning Ribbon Pool
+    this.lightningVfx = new LightningRibbonPool(16);
+    this.dynamicGroup.add(this.lightningVfx.group);
+
+    this.applyQualitySettings();
 
     this.scene.add(this.overworldGroup, this.dungeonGroup, this.dynamicGroup);
     this.dungeonGroup.visible = false;
@@ -898,31 +940,30 @@ export class SceneRenderer3D {
     crate.name = 'airdrop_default_crate';
     crate.position.y = 0.55;
     crate.castShadow = true;
+
+    this.airDropBeaconMat = createFresnelBeaconMaterial(0xfbbf24, 0.55);
     const beacon = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.1, 0.5, 16, 10, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0xfbbf24,
-        transparent: true,
-        opacity: 0.25,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
+      new THREE.CylinderGeometry(0.24, 0.85, 18, 18, 1, true),
+      this.airDropBeaconMat
     );
     beacon.name = 'airdrop_beacon';
-    beacon.position.y = 8;
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(4.5, 4.85, 32),
-      new THREE.MeshBasicMaterial({
-        color: 0x34d399,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-      })
-    );
+    beacon.position.y = 9.0;
+
+    this.airDropRingMat = createEnergyRingMaterial({
+      color: 0x34d399,
+      opacity: 0.9,
+      ringRadius: 0.86,
+      ringWidth: 0.075,
+      fillAlpha: 0.14,
+      scanSpeed: 2.0,
+      segments: 12,
+      hdrBoost: 1.65,
+    });
+    const ring = new THREE.Mesh(new THREE.PlaneGeometry(11.2, 11.2), this.airDropRingMat);
     ring.name = 'airdrop_ring';
     ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.08;
+    ring.position.y = 0.09;
+    ring.renderOrder = 6;
     g.add(crate, beacon, ring);
     return g;
   }
@@ -958,6 +999,42 @@ export class SceneRenderer3D {
     }
   }
 
+  public getGraphicsQuality(): GraphicsQualityMode {
+    return this.graphicsQuality;
+  }
+
+  public setGraphicsQuality(mode: GraphicsQualityMode): void {
+    this.graphicsQuality = this.isSoftwareGl ? 'smooth' : mode;
+    this.applyQualitySettings();
+  }
+
+  private applyQualitySettings(): void {
+    const highBloom = !this.isSoftwareGl && this.graphicsQuality === 'high' && Boolean(this.composer);
+    const maxPr = this.isSoftwareGl
+      ? 1
+      : this.graphicsQuality === 'high'
+      ? Math.min(window.devicePixelRatio || 1, 2)
+      : Math.min(window.devicePixelRatio || 1, 1.25);
+
+    this.renderer.setPixelRatio(maxPr);
+    this.renderer.setSize(this.width, this.height);
+    if (this.composer) {
+      this.composer.setPixelRatio(maxPr);
+      this.composer.setSize(this.width, this.height);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.enabled = highBloom;
+      this.bloomPass.resolution.set(
+        Math.max(1, Math.floor(this.width / 2)),
+        Math.max(1, Math.floor(this.height / 2))
+      );
+    }
+    this.combatLights.setEnabled(!this.isSoftwareGl);
+    this.projectileVfx.setBloomActive(highBloom);
+    this.particleVfx.setBloomActive(highBloom);
+    this.lightningVfx.setBloomActive(highBloom);
+  }
+
   public resize(width: number, height: number): void {
     this.width = Math.max(1, width);
     this.height = Math.max(1, height);
@@ -966,6 +1043,15 @@ export class SceneRenderer3D {
     const lift = this.height * 0.11;
     this.camera.setViewOffset(this.width, this.height, 0, lift, this.width, this.height);
     this.renderer.setSize(this.width, this.height);
+    if (this.composer) {
+      this.composer.setSize(this.width, this.height);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(
+        Math.max(1, Math.floor(this.width / 2)),
+        Math.max(1, Math.floor(this.height / 2))
+      );
+    }
     this.resizeOverlay();
   }
 
@@ -1578,17 +1664,18 @@ export class SceneRenderer3D {
         }
       }
 
-      // Arena ring
+      // Arena ring (animated GLSL energy perimeter)
       this.arenaBoundaryMesh.visible = state.arenaActive;
       if (state.arenaActive) {
         this.arenaBoundaryMesh.position.set(
           state.arenaCenterX * WORLD_TO_3D,
-          0.1,
+          0.11,
           state.arenaCenterY * WORLD_TO_3D
         );
+        this.arenaRingMat.uniforms.uTime.value = elapsedTime;
       }
 
-      // AirDrop (supports custom prop_airdrop model)
+      // AirDrop (supports custom prop_airdrop model + animated Fresnel beacon & energy ring)
       this.syncCustomAirDropModel();
       if (state.activeAirDrop) {
         this.airDropGroup.visible = true;
@@ -1597,6 +1684,8 @@ export class SceneRenderer3D {
           state.activeAirDrop.z * WORLD_TO_3D,
           state.activeAirDrop.y * WORLD_TO_3D
         );
+        if (this.airDropBeaconMat) this.airDropBeaconMat.uniforms.uTime.value = elapsedTime;
+        if (this.airDropRingMat) this.airDropRingMat.uniforms.uTime.value = elapsedTime;
       } else {
         this.airDropGroup.visible = false;
       }
@@ -1849,47 +1938,62 @@ export class SceneRenderer3D {
       }
     }
 
-    // 5. Instanced Projectiles
+    // 5. Upgraded Tapered HDR Projectiles (distinct silhouettes for Player, Laser, Drone, K9 & Enemies)
+    this.projectileVfx.beginFrame();
     const projCount = Math.min(240, state.projectiles.length);
-    this.projectileMesh.count = projCount;
     for (let i = 0; i < projCount; i++) {
       const b = state.projectiles[i];
       const yHeight = b.source === 'drone' ? 1.72 : b.source === 'dog' ? 0.82 : b.height ?? 1.12;
-      _v1.set(b.x * WORLD_TO_3D, yHeight, b.y * WORLD_TO_3D);
+      const wx = b.x * WORLD_TO_3D;
+      const wz = b.y * WORLD_TO_3D;
       const ang = Math.atan2(b.vx, b.vy);
-      _quat.setFromAxisAngle(_up, ang);
       const isLaser = Boolean(b.isLaser);
-      const isCompanion = b.source === 'drone' || b.source === 'dog';
-      _scale.set(
-        isLaser ? 1.4 : isCompanion ? 1.05 : 1.0,
-        isLaser ? 1.4 : isCompanion ? 1.05 : 1.0,
-        isLaser ? 3.2 : isCompanion ? 1.65 : 1.35
-      );
-      _mat4.compose(_v1, _quat, _scale);
-      this.projectileMesh.setMatrixAt(i, _mat4);
-      _color.set(b.color);
-      this.projectileMesh.setColorAt(i, _color);
-    }
-    this.projectileMesh.instanceMatrix.needsUpdate = true;
-    if (this.projectileMesh.instanceColor) this.projectileMesh.instanceColor.needsUpdate = true;
+      const isEnemy = !b.fromPlayer;
+      const isDrone = b.source === 'drone';
+      const isDog = b.source === 'dog';
 
-    // 6. Instanced Particles
-    const partCount = Math.min(260, state.particles.length);
-    this.particleMesh.count = partCount;
-    for (let i = 0; i < partCount; i++) {
-      const p = state.particles[i];
-      _v1.set(p.x * WORLD_TO_3D, Math.max(0.15, p.z * WORLD_TO_3D + 0.35), p.y * WORLD_TO_3D);
-      const sz = Math.max(0.08, p.size * WORLD_TO_3D * 1.45 * p.alpha);
-      _scale.set(p.shape === 'ring' ? sz * 2.2 : sz, p.shape === 'ring' ? 0.08 : sz, p.shape === 'ring' ? sz * 2.2 : sz);
-      _mat4.compose(_v1, _quat.identity(), _scale);
-      this.particleMesh.setMatrixAt(i, _mat4);
-      _color.set(p.color);
-      this.particleMesh.setColorAt(i, _color);
-    }
-    this.particleMesh.instanceMatrix.needsUpdate = true;
-    if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+      const widthScale = isLaser ? 1.55 : isEnemy ? 1.15 : isDrone ? 1.05 : isDog ? 0.98 : 0.85;
+      const lengthScale = isLaser ? 3.5 : isDrone ? 1.55 : isDog ? 1.38 : isEnemy ? 1.1 : 1.48;
 
-    // 7. Grenades, Telegraphs, Pickups, Lightning Arcs
+      this.projectileVfx.push(wx, yHeight, wz, ang, b.color, widthScale, lengthScale);
+
+      // Subtle dynamic bounce light on heavy laser shots
+      if (isLaser && i === 0 && elapsedTime - this.lastBlastLightAt > 0.08) {
+        this.combatLights.pulse(wx, yHeight + 0.3, wz, b.color, 3.2, 8.5, 0.12);
+        this.lastBlastLightAt = elapsedTime;
+      }
+    }
+    this.projectileVfx.commit();
+
+    // 6. Upgraded 3-Layer Soft Particles (Sparks + Shockwave Rings + Soft Smoke) + Explosion Bounce Lights
+    this.particleVfx.update(state.particles, WORLD_TO_3D, this.camera);
+    if (elapsedTime - this.lastBlastLightAt > 0.09) {
+      for (let i = state.particles.length - 1; i >= 0; i--) {
+        const p = state.particles[i];
+        if (p.shape === 'ring' && p.alpha > 0.65) {
+          this.combatLights.pulse(
+            p.x * WORLD_TO_3D,
+            Math.max(0.7, p.z * WORLD_TO_3D + 0.7),
+            p.y * WORLD_TO_3D,
+            p.color,
+            6.5,
+            13.5,
+            0.28
+          );
+          this.lastBlastLightAt = elapsedTime;
+          break;
+        }
+      }
+    }
+
+    // Subtle warm gunfire light bounce on hero PBR armor (when no attached GLB muzzle PointLight)
+    if (!this.playerMuzzleFlash && player.muzzleFlash > 0.03 && this.prevShotFlash <= 0.03) {
+      this.combatLights.pulse(px, 1.35, pz, 0xffae42, 3.0, 6.5, 0.09);
+    }
+    this.prevShotFlash = player.muzzleFlash;
+    this.combatLights.update(dt);
+
+    // 7. Grenades, GLSL Telegraphs, Pickups, Volumetric Lightning Ribbons
     for (let i = 0; i < this.grenadePool.length; i++) {
       const m = this.grenadePool[i];
       const g = state.grenades[i];
@@ -1904,13 +2008,16 @@ export class SceneRenderer3D {
 
     for (let i = 0; i < this.telegraphPool.length; i++) {
       const m = this.telegraphPool[i];
+      const mat = this.telegraphMats[i];
       const t = state.telegraphs[i];
       if (t && t.progress >= 0) {
         m.visible = true;
         m.position.set(t.x * WORLD_TO_3D, 0.09, t.y * WORLD_TO_3D);
-        const r = Math.max(0.4, t.radius * WORLD_TO_3D);
-        m.scale.setScalar(r * (0.45 + 0.55 * t.progress));
-        (m.material as THREE.MeshBasicMaterial).color.set(t.color);
+        const r = Math.max(0.45, t.radius * WORLD_TO_3D);
+        m.scale.setScalar(r);
+        mat.uniforms.uColor.value.set(t.color);
+        mat.uniforms.uProgress.value = Math.max(0, Math.min(1, t.progress));
+        mat.uniforms.uTime.value = elapsedTime;
       } else {
         m.visible = false;
       }
@@ -1918,12 +2025,12 @@ export class SceneRenderer3D {
 
     for (let i = 0; i < this.pickupPool.length; i++) {
       const g = this.pickupPool[i];
+      const ringMat = this.pickupRingMats[i];
       const pk = state.pickups[i];
       if (pk) {
         g.visible = true;
         g.position.set(pk.x * WORLD_TO_3D, 0, pk.y * WORLD_TO_3D);
         const core = g.getObjectByName('pk_core') as THREE.Mesh;
-        const ring = g.getObjectByName('pk_ring') as THREE.Mesh;
         if (core) {
           core.position.y = 0.52 + Math.sin(elapsedTime * 5 + i) * 0.14;
           core.rotation.y = elapsedTime * 2.6;
@@ -1940,33 +2047,27 @@ export class SceneRenderer3D {
           const mat = core.material as THREE.MeshStandardMaterial;
           mat.color.set(pkColor);
           mat.emissive.set(pkColor);
-          if (ring) (ring.material as THREE.MeshBasicMaterial).color.set(pkColor);
+          ringMat.uniforms.uColor.value.set(pkColor);
+          ringMat.uniforms.uTime.value = elapsedTime + i * 0.7;
         }
       } else {
         g.visible = false;
       }
     }
 
-    for (let i = 0; i < this.lightningLines.length; i++) {
-      const line = this.lightningLines[i];
-      const arc = state.lightningArcs[i];
-      if (arc) {
-        line.visible = true;
-        const pos = line.geometry.attributes.position as THREE.BufferAttribute;
-        const x1 = arc.x1 * WORLD_TO_3D;
-        const z1 = arc.y1 * WORLD_TO_3D;
-        const x2 = arc.x2 * WORLD_TO_3D;
-        const z2 = arc.y2 * WORLD_TO_3D;
-        pos.setXYZ(0, x1, 1.15, z1);
-        pos.setXYZ(1, x1 + (x2 - x1) * 0.33 + (Math.random() - 0.5) * 0.5, 1.35, z1 + (z2 - z1) * 0.33);
-        pos.setXYZ(2, x1 + (x2 - x1) * 0.66 + (Math.random() - 0.5) * 0.5, 1.1, z1 + (z2 - z1) * 0.66);
-        pos.setXYZ(3, x2, 1.15, z2);
-        pos.needsUpdate = true;
-        (line.material as THREE.LineBasicMaterial).color.set(arc.color);
-        (line.material as THREE.LineBasicMaterial).opacity = arc.alpha;
-      } else {
-        line.visible = false;
-      }
+    this.lightningVfx.update(state.lightningArcs, WORLD_TO_3D, this.camera.position);
+
+    // Animate Fresnel beacons on cave portals and dungeon treasure chest
+    for (const entry of this.cavePortalRigs.values()) {
+      const bMat = entry.rig.beacon.material as THREE.ShaderMaterial;
+      if (bMat.uniforms?.uTime) bMat.uniforms.uTime.value = elapsedTime;
+      const vMat = entry.rig.vortex.material as THREE.ShaderMaterial;
+      if (vMat.uniforms?.uTime) vMat.uniforms.uTime.value = elapsedTime;
+    }
+    if (this.dungeonChestMesh) {
+      const chBeacon = this.dungeonChestMesh.getObjectByName('chest_beacon') as THREE.Mesh | undefined;
+      const bMat = chBeacon?.material as THREE.ShaderMaterial | undefined;
+      if (bMat?.uniforms?.uTime) bMat.uniforms.uTime.value = elapsedTime;
     }
 
     // 8. Over-the-Shoulder 3D TPS Camera (smooth damping + cave wall clamp + recoil/shake + FOV punch)
@@ -2030,8 +2131,12 @@ export class SceneRenderer3D {
     this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
     this.camera.lookAt(this.camLook);
 
-    // 9. WebGL Render
-    this.renderer.render(this.scene, this.camera);
+    // 9. WebGL Render (Selective HDR Bloom on High GPU mode; Direct Render on Smooth/Software WebGL)
+    if (this.composer && this.graphicsQuality === 'high' && !this.isSoftwareGl) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     // 10. Crisp 2D Screen-Space Projection Overlay (Floating Damage Numbers, Cave Labels, Target Lock)
     this.renderScreenOverlay(state);
@@ -2205,6 +2310,18 @@ export class SceneRenderer3D {
     for (const c of this.cavePortalRigs.values()) c.customModel?.dispose();
     this.domElement.removeEventListener('webglcontextlost', this.boundContextLost);
     this.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);
+    this.projectileVfx.dispose();
+    this.particleVfx.dispose();
+    this.lightningVfx.dispose();
+    this.combatLights.dispose(this.scene);
+    this.arenaRingMat.dispose();
+    this.airDropBeaconMat?.dispose();
+    this.airDropRingMat?.dispose();
+    for (const m of this.telegraphMats) m.dispose();
+    for (const m of this.pickupRingMats) m.dispose();
+    this.bloomPass?.dispose();
+    this.composer?.dispose();
+    this.composerTarget?.dispose();
     this.terrainMaterials.dispose();
     this.textures.terrain.dispose();
     this.textures.caveFloor.dispose();

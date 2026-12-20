@@ -19,6 +19,7 @@ import {
 import { GameEngine } from './game/engine';
 import { captureGameScreenshot, GameVideoRecorder } from './game/mediaCapture';
 import { soundEngine } from './game/sound';
+import { GraphicsQualityMode } from './game/vfx3d';
 import {
   fetchLatestSystemConfig,
   getActiveSystemConfigEnvelope,
@@ -45,6 +46,13 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [muted, setMuted] = useState<boolean>(false);
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityMode>(() => {
+    try {
+      return window.localStorage.getItem('ec_gfx_quality') === 'smooth' ? 'smooth' : 'high';
+    } catch {
+      return 'high';
+    }
+  });
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [recordSeconds, setRecordSeconds] = useState<number>(0);
   const [shutterFlash, setShutterFlash] = useState<boolean>(false);
@@ -121,40 +129,45 @@ export default function App() {
     const container = viewportRef.current;
     if (!container || engineRef.current) return;
 
-    const engine = new GameEngine(container, sessionSave, {
-      onHudUpdate: (snapshot) => {
-        setHud(snapshot);
+    const engine = new GameEngine(
+      container,
+      sessionSave,
+      {
+        onHudUpdate: (snapshot) => {
+          setHud(snapshot);
+        },
+        onToast: (toast) => pushToast(toast),
+        onOpenNpc: (npcId) => {
+          setActiveNpcId(npcId);
+          setActiveModal('NPC_DIALOGUE');
+        },
+        onOpenCharacter: () => {
+          setActiveModal((prev) => (prev === 'CHARACTER' ? 'NONE' : 'CHARACTER'));
+        },
+        onOpenWorldMap: () => {
+          setActiveModal((prev) => (prev === 'WORLD_MAP' ? 'NONE' : 'WORLD_MAP'));
+        },
+        onOpenPerkDraft: () => {
+          setActiveModal('PERK_DRAFT');
+        },
+        onPauseToggle: () => {
+          setActiveModal((modal) => {
+            if (modal !== 'NONE') return 'NONE';
+            setScreen((prev) => (prev === 'PLAYING' ? 'PAUSED' : prev === 'PAUSED' ? 'PLAYING' : prev));
+            return 'NONE';
+          });
+        },
+        onGameOver: () => {
+          setActiveModal('NONE');
+          setScreen('GAME_OVER');
+        },
+        onVictory: () => {
+          setActiveModal('NONE');
+          setScreen('VICTORY');
+        },
       },
-      onToast: (toast) => pushToast(toast),
-      onOpenNpc: (npcId) => {
-        setActiveNpcId(npcId);
-        setActiveModal('NPC_DIALOGUE');
-      },
-      onOpenCharacter: () => {
-        setActiveModal((prev) => (prev === 'CHARACTER' ? 'NONE' : 'CHARACTER'));
-      },
-      onOpenWorldMap: () => {
-        setActiveModal((prev) => (prev === 'WORLD_MAP' ? 'NONE' : 'WORLD_MAP'));
-      },
-      onOpenPerkDraft: () => {
-        setActiveModal('PERK_DRAFT');
-      },
-      onPauseToggle: () => {
-        setActiveModal((modal) => {
-          if (modal !== 'NONE') return 'NONE';
-          setScreen((prev) => (prev === 'PLAYING' ? 'PAUSED' : prev === 'PAUSED' ? 'PLAYING' : prev));
-          return 'NONE';
-        });
-      },
-      onGameOver: () => {
-        setActiveModal('NONE');
-        setScreen('GAME_OVER');
-      },
-      onVictory: () => {
-        setActiveModal('NONE');
-        setScreen('VICTORY');
-      },
-    });
+      graphicsQuality
+    );
 
     engineRef.current = engine;
     engine.start();
@@ -176,6 +189,27 @@ export default function App() {
     const next = soundEngine.toggleMute();
     setMuted(next);
   }, []);
+
+  const handleToggleGraphicsQuality = useCallback(() => {
+    setGraphicsQuality((prev) => {
+      const next: GraphicsQualityMode = prev === 'high' ? 'smooth' : 'high';
+      try {
+        window.localStorage.setItem('ec_gfx_quality', next);
+      } catch {
+        // ignore storage errors
+      }
+      engineRef.current?.setGraphicsQuality(next);
+      pushToast({
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        text:
+          next === 'high'
+            ? 'Đồ họa: CAO (Hiệu ứng Bloom phát quang & ánh sáng động).'
+            : 'Đồ họa: MƯỢT (Ưu tiên tối đa tốc độ khung hình).',
+        tone: 'info',
+      });
+      return next;
+    });
+  }, [pushToast]);
 
   const handleTakeScreenshot = useCallback(async () => {
     setShutterFlash(true);
@@ -318,6 +352,7 @@ export default function App() {
             world={engineRef.current?.world ?? null}
             toasts={toasts}
             muted={muted}
+            graphicsQuality={graphicsQuality}
             isRecording={isRecording}
             recordSeconds={recordSeconds}
             onTakeScreenshot={() => {
@@ -326,6 +361,7 @@ export default function App() {
             onToggleRecord={() => {
               void handleToggleRecord();
             }}
+            onToggleGraphicsQuality={handleToggleGraphicsQuality}
             onToggleMute={handleToggleMute}
             onPause={() => setScreen('PAUSED')}
             onOpenCharacter={() => setActiveModal('CHARACTER')}
